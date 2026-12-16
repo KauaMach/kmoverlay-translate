@@ -26,7 +26,7 @@ Plano para construir a extensão de tradução de imagens e texto descrita em [e
 
 1. **Captura da imagem.** Ordem de tentativa:
    - Ler da própria página, pelo content script, quando a imagem é da mesma origem ou é `data:`. Imagens `blob:` também devem funcionar assim (verificar).
-   - Baixar pelo background. Com `host_permissions`, o fetch do background não sofre bloqueio de CORS (confirmado). Sites que bloqueiam hotlink checam o `Referer`, que pode ser ajustado com `declarativeNetRequest` nas requisições da própria extensão (verificar).
+   - Baixar pelo background. Com `host_permissions`, o fetch do background não sofre bloqueio de CORS (confirmado). Sites que bloqueiam hotlink checam o `Referer`, que é ajustado com `declarativeNetRequest` nas requisições da própria extensão (confirmado: o webtoons.com responde 403 sem ele e entrega a imagem com ele).
    - Se nada funcionar, a imagem fica marcada como "sem suporte" até a Fase 8 (captura da aba). O `captureVisibleTab` do Chrome aceita no máximo 2 chamadas por segundo (confirmado).
 2. **Só o background fala com o servidor.** Precisa de `host_permissions` com entrada `http://` própria para o servidor. O Local Network Access do Chrome 142+ não deve afetar extensões com a permissão certa, mas isso vem de fala da equipe do Chrome, não da documentação (verificar). Mixed content a partir do background também não é documentado (verificar).
 3. **Cache.**
@@ -101,22 +101,28 @@ Todos os endpoints exigem `Authorization: Bearer <token>`.
 ```
 POST /v1/translate        multipart: images[] (uma ou várias, em ordem, para tiras) + options (JSON)
   options = { source_lang, target_lang, reading_direction: ltr | rtl | strip,
-              output: image | regions, priority: visible | prefetch, series_id?,
-              translator: ollama | nllb }
+              output: image | patches | regions, priority: visible | prefetch, series_id?,
+              context_indexes?, translator: ollama | nllb (quando o NLLB existir) }
   → { pipeline_version,
-      results: [{ image_sha256, image_webp_base64?,
+      results: [{ image_sha256, width, height, image_webp_base64?,
+                  patches: [{ x, y, width, height, image_webp_base64 }],
                   regions: [{ polygon, source_text, translated_text }] }],
-      timings_ms }
+      timings_ms: { read, translate, render, total } }
 POST /v1/lookup           JSON: { image_sha256s, options } → mesmo formato ou 404 (sem reenviar a imagem)
-POST /v1/translate-text   JSON: { texts, source_lang (aceita "auto"), target_lang, context? }
-  → { translations, detected_lang }
+POST /v1/translate-text   JSON: { texts (1 a 64, até 5000 caracteres cada), source_lang ("auto" ou código),
+                                  target_lang, priority }
+  → { text_version, translations, timings_ms }
 GET  /v1/health           → { status, gpu_name, models_loaded, translator, pipeline_version }
 ```
 
-- `polygon` usa pixels da imagem original; o cliente converte para a escala exibida.
+- `polygon`, `patches`, `width` e `height` usam pixels da imagem original; o cliente converte para a escala exibida.
+- `output: patches` devolve só os recortes que mudaram (WebP sem perda), em vez da imagem inteira: nas 5 fatias reais medidas, 428 KiB em vez de 3,3 MB, e 0,19 s de codificação em vez de 2,6 s. É o que a extensão usa.
 - `output: regions` devolve só as posições e os textos, sem a imagem renderizada (usado na captura da aba).
+- `context_indexes` marca a primeira e/ou a última imagem de uma tira como contexto: o servidor lê só a faixa de 2 larguras encostada nas outras e devolve o resultado delas vazio.
+- Em `/v1/translate-text`, links e formatação vão como marcadores numerados (`Clique <0>aqui</0>`, `<1/>` para o que fica como está). O servidor confere se todos voltaram, bem aninhados; se não, tenta mais uma vez e depois traduz pedaço por pedaço. `source_lang: "auto"` deixa o modelo ler a língua de cada texto. `text_version` muda com o prompt (`WEB_PROMPT_VERSION`).
 - Erros: `401` (token), `413` (imagem grande demais), `422` (entrada inválida), `429` (fila cheia) e `503` (modelo ou Ollama indisponível), sempre com corpo `{ error: { code, message } }`. Um cabeçalho `Host` desconhecido recebe `400`, sem corpo nesse formato.
-- `priority` só ordena o trabalho e fica fora da chave do cache; `output` faz parte dela.
+- `priority` só ordena o trabalho e fica fora da chave do cache; `output` e `context_indexes` fazem parte dela. A ordem é texto > imagem visível > pré-carga.
+- Um pedido cujo cliente desistiu antes de terminar recebe `499` (nenhum cliente o lê).
 - O servidor sobe com `uv run kmoverlay serve`, o comando que o popup mostra quando não encontra o servidor. O token vem de `KMOVERLAY_TOKEN` no `server/.env` (modelo em `server/.env.example`).
 
 ## Interface
@@ -189,6 +195,11 @@ A UI da extensão foi desenhada no canvas "KMOverlay Translate — UX/UI" e impl
 - Diferente do plano: um cache só, da resposta inteira, em vez de um por etapa. A versão do pipeline na chave já inclui leitor, modelo e versão do prompt, então nada antigo volta depois de uma mudança; o cache por etapa fica para quando a renderização mudar com frequência.
 - O `/v1/health` informa a versão do pipeline, que a extensão usa para saber se o seu cache está velho.
 
+**Andamento (15/12/2026):**
+- Feito: o pipeline foi dividido em leitura (OCR), tradução e desenho, com uma fila por peça de hardware: o OCR de uma página roda enquanto o modelo traduz outra. Pedidos iguais em andamento compartilham o trabalho, e o pedido cujos clientes desistiram para entre as etapas.
+- Feito: `output: patches`, `context_indexes`, tempos por etapa no log (sem o texto das páginas) e filtro de marcas d'água (endereços de sites) e de restos de desenho lidos como letras.
+- Feito: `POST /v1/translate-text`, com prompt próprio para textos de páginas e memória das últimas 20 mil traduções.
+
 ### Fase 3: extensão de imagens
 
 - Content script nos sites ligados, montando os componentes de página da UI.
@@ -210,6 +221,16 @@ A UI da extensão foi desenhada no canvas "KMOverlay Translate — UX/UI" e impl
 - Feito: fontes do design nas camadas. Os bytes vão embutidos no content script e são registrados com `FontFace`, sem URL da extensão (que deixaria qualquer site detectá-la) e sem esbarrar na CSP do site.
 - Falta: imagens de fundo via CSS, SVG e `<canvas>`; testes nos sites nomeados.
 
+**Andamento (15/12/2026):** as imagens não eram traduzidas na maioria dos sites, por falta de acesso aos CDNs das imagens e por bloqueio de hotlink.
+- Feito: ao ligar um site, a extensão pede acesso a todos os sites, porque as imagens costumam vir de outros domínios (ex.: `cdn.asurascans.com`). Sem esse acesso, o popup mostra um aviso com o botão para permitir, e as imagens que falharam são tentadas de novo quando o acesso é concedido.
+- Feito: o download envia o `Referer` da página (regra de sessão do `declarativeNetRequest`, só para a requisição da extensão e removida em seguida).
+- Feito: o content script manda sinais de vida pela porta, para o Firefox não suspender o background aos ~30 s, e abre a porta de novo (até 2 vezes) se ela cair. Conferido com um pedido de 60 s.
+- Feito: a extensão pede `output: patches` e desenha cada recorte como uma imagem posicionada em porcentagem; o cache do IndexedDB guarda só os recortes (banco na versão 2; as páginas antigas são descartadas).
+- Feito: a fatia que está na tela vai sozinha, para aparecer primeiro; as próximas vão juntas até 6 larguras de altura (fatias de 720×12800 vão uma por pedido).
+- Feito: imagens em endereços `blob:` são lidas pelo content script e enviadas como `data:`; a camada respeita `object-fit`, `object-position`, borda e padding.
+- Conferido no Firefox (headless, servidor de demonstração): webtoons.com, asurascans.com e xkcd.com sem erros.
+- Falta: imagens de fundo via CSS, SVG, `<canvas>`, iframes e a captura da aba (Fase 8); testes no Chrome.
+
 ### Fase 4: texto da página (fecha o MVP)
 
 - **Servidor:** `POST /v1/translate-text`, com o mesmo tradutor, fila e cache.
@@ -225,6 +246,15 @@ A UI da extensão foi desenhada no canvas "KMOverlay Translate — UX/UI" e impl
 - O Firefox já traduz texto offline, mas só tem modelos en↔pt; os outros idiomas chegam ao português passando pelo inglês. O Chrome tem a Translator API on-device (Chrome 138+, só desktop, en→pt incluído), uma alternativa leve para o texto da página no Chrome. A vantagem da extensão é usar o mesmo modelo, glossário e cache dos balões em todos os navegadores.
 
 **Pronto quando:** as páginas de texto dos sites nomeados forem traduzidas mantendo o layout, os links e o negrito no meio das frases, e a tradução vier do cache ao recarregar.
+
+**Andamento (15/12/2026):**
+- Feito: o interruptor "Texto da página" do popup traduz os textos perto da tela, os visíveis primeiro e o conteúdo principal (`main`, `article`) antes de menus. Links, negrito e quebras de linha voltam no lugar movendo os elementos originais; código, campos, áreas editáveis, `translate="no"` e `.notranslate` ficam como estão. Alt+T e o botão do popup alternam com o original junto com as imagens.
+- Feito: páginas com várias línguas. Cada trecho tem a língua detectada (`i18n.detectLanguage`); os pedidos juntam trechos da mesma língua, os incertos vão como `auto` e os que já estão no idioma de destino são pulados.
+- Feito: lotes pequenos para o que está na tela (até 8 textos ou 600 caracteres; um parágrafo longo vai sozinho) e maiores para o resto (24 textos ou 3000 caracteres). Com o gemma3:4b, 5 parágrafos longos da Wikipédia levam ~26 s, então o texto aparece aos poucos.
+- Feito: `MutationObserver` traduz o texto que a página adiciona depois (comentários, rolagem infinita).
+- Diferente do plano: o atributo `lang` não é usado (muitos sites marcam tudo como `en`); a validação dos marcadores e as novas tentativas ficam no servidor, e a extensão deixa o trecho no original se ainda assim faltar algum.
+- Conferido no Firefox com o servidor real: página local com inglês, francês, japonês e português, e artigos da Wikipédia.
+- Falta: cache dos textos no navegador (hoje só a memória do servidor, que se perde ao reiniciá-lo), reduzir a fonte quando a tradução estoura, e testes no Chrome.
 
 ### Fase 5: outros idiomas
 
@@ -280,6 +310,8 @@ A UI da extensão foi desenhada no canvas "KMOverlay Translate — UX/UI" e impl
 - **Dois tradutores, Ollama e NLLB**, com a escolha nas opções da extensão e só um carregado por vez.
 - **Licença GPL-3.0.**
 - **UI da extensão em TypeScript puro**, com as fontes Inter e Space Grotesk embutidas (OFL), sem requisições externas.
+- **Acesso a todos os sites**, pedido no clique que liga um site: as imagens vêm de CDNs de outros domínios, que não dá para prever. O content script continua registrado só nos sites ligados.
+- **Recortes em vez da imagem inteira** nas respostas para a extensão (`output: patches`).
 - **Dependências aprovadas:**
   - Servidor: FastAPI, Uvicorn, Pillow, NumPy, ONNX Runtime, RapidOCR, httpx, pytest e ruff. Depois: CTranslate2 (NLLB) e manga-ocr + PyTorch (japonês).
   - Extensão: WXT, TypeScript, Vitest e happy-dom.
