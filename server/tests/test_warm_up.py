@@ -9,7 +9,7 @@ from PIL import Image
 
 from kmoverlay_server.api.app import create_app
 from kmoverlay_server.pipeline.ocr_readers.rapidocr_reader import RapidOcrReader
-from kmoverlay_server.pipeline.page_pipeline import PageResult, PipelineOptions
+from kmoverlay_server.pipeline.page_pipeline import PageResult, PipelineOptions, translate_pages
 from kmoverlay_server.pipeline.text_blocks import TextLine
 from kmoverlay_server.pipeline.translation_pipeline import TranslationPipeline
 from kmoverlay_server.pipeline.translators import TranslationRequest, TranslatorError
@@ -149,7 +149,8 @@ def test_the_demo_pipeline_has_nothing_to_load() -> None:
 
     pipeline.warm_up()
 
-    [result] = pipeline.translate(
+    [result] = translate_pages(
+        pipeline,
         [Image.fromarray(np.zeros((40, 40, 3), dtype=np.uint8))],
         PipelineOptions("en", "pt-BR", "ltr", render_image=False),
     )

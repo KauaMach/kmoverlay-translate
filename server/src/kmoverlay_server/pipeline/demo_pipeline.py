@@ -30,7 +30,10 @@ MILLISECONDS_PER_SECOND = 1000
 
 
 class DemoPipeline:
-    """Draws a banner and a border on each image, after a simulated processing time."""
+    """Draws a banner and a border on each image, after a simulated processing time.
+
+    Implements `PagePipeline[tuple[Image.Image, ...]]`.
+    """
 
     version = DEMO_PIPELINE_VERSION
     gpu_name: str | None = None
@@ -42,13 +45,23 @@ class DemoPipeline:
         self._delay_seconds = delay_ms / MILLISECONDS_PER_SECOND
         self._sleep = sleep
 
-    def translate(
+    def read(
         self, images: Sequence[Image.Image], options: PipelineOptions
-    ) -> list[PageResult]:
-        """Marks every image; the delay makes the "Traduzindo" state visible in the browser."""
+    ) -> tuple[Image.Image, ...]:
+        """There is no text to find: the work is the images themselves."""
+        return tuple(images)
+
+    def translate_text(
+        self, work: tuple[Image.Image, ...], options: PipelineOptions
+    ) -> tuple[Image.Image, ...]:
+        """Only waits; the delay makes the "Traduzindo" state visible in the browser."""
         if self._delay_seconds > 0:
             self._sleep(self._delay_seconds)
-        return [self._mark(image, options.render_image) for image in images]
+        return work
+
+    def render(self, work: tuple[Image.Image, ...], options: PipelineOptions) -> list[PageResult]:
+        """Marks every image."""
+        return [self._mark(image, options.render_image) for image in work]
 
     def warm_up(self) -> None:
         """Nothing to load."""

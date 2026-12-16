@@ -7,7 +7,7 @@ from PIL import Image
 
 from kmoverlay_server.api.app import create_app
 from kmoverlay_server.pipeline.demo_pipeline import DemoPipeline
-from kmoverlay_server.pipeline.page_pipeline import PageResult, PipelineOptions
+from kmoverlay_server.pipeline.page_pipeline import PipelineOptions
 from kmoverlay_server.settings import ServerSettings
 
 TEST_TOKEN = "test-token-0123456789"
@@ -21,11 +21,11 @@ class CountingPipeline(DemoPipeline):
         super().__init__(delay_ms=0)
         self.calls = 0
 
-    def translate(
+    def read(
         self, images: Sequence[Image.Image], options: PipelineOptions
-    ) -> list[PageResult]:
+    ) -> tuple[Image.Image, ...]:
         self.calls += 1
-        return super().translate(images, options)
+        return super().read(images, options)
 
 
 def make_client(settings: ServerSettings, pipeline: DemoPipeline, **kwargs: bool) -> TestClient:

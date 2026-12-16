@@ -9,7 +9,7 @@ from PIL import Image
 from kmoverlay_server import cli
 from kmoverlay_server.demo.demo_pages import DIALOGUES, demo_page_png
 from kmoverlay_server.pipeline.ocr_readers.rapidocr_reader import RapidOcrReader
-from kmoverlay_server.pipeline.page_pipeline import PipelineOptions
+from kmoverlay_server.pipeline.page_pipeline import PipelineOptions, translate_pages
 from kmoverlay_server.pipeline.text_blocks import TextLine
 from kmoverlay_server.pipeline.translation_pipeline import TranslationPipeline
 from kmoverlay_server.pipeline.translators import TranslationRequest, TranslatorError
@@ -64,7 +64,7 @@ def test_translates_a_demo_page_in_one_call(reader: RapidOcrReader) -> None:
     translator = NumberingTranslator()
     page = demo_page(1)
 
-    [result] = TranslationPipeline(reader, translator).translate([page], LTR)
+    [result] = translate_pages(TranslationPipeline(reader, translator), [page], LTR)
 
     assert translator.calls == [list(DIALOGUES[0])]
     assert [region.translated_text for region in result.regions] == [
@@ -79,8 +79,10 @@ def test_regions_only_skips_erasing_and_rendering() -> None:
     lines = [TextLine((10, 10, 110, 34), "HELLO", 0.99)]
     pipeline = TranslationPipeline(FixedReader(lines), NumberingTranslator())
 
-    [result] = pipeline.translate(
-        [Image.new("RGB", (200, 100), "white")], PipelineOptions("en", "pt-BR", "ltr", False)
+    [result] = translate_pages(
+        pipeline,
+        [Image.new("RGB", (200, 100), "white")],
+        PipelineOptions("en", "pt-BR", "ltr", False),
     )
 
     assert result.image is None
@@ -97,8 +99,10 @@ def test_strip_slices_are_joined_and_split_back() -> None:
     translator = NumberingTranslator()
     slices = [Image.new("RGB", (200, 100), "white"), Image.new("RGB", (200, 100), "white")]
 
-    results = TranslationPipeline(FixedReader(lines), translator).translate(
-        slices, PipelineOptions("en", "pt-BR", "strip", True)
+    results = translate_pages(
+        TranslationPipeline(FixedReader(lines), translator),
+        slices,
+        PipelineOptions("en", "pt-BR", "strip", True),
     )
 
     assert translator.calls == [["TOP", "BOTTOM"]]
@@ -111,8 +115,8 @@ def test_strip_slices_are_joined_and_split_back() -> None:
 def test_pages_without_text_do_not_call_the_translator() -> None:
     translator = NumberingTranslator()
 
-    [result] = TranslationPipeline(FixedReader([]), translator).translate(
-        [Image.new("RGB", (50, 50))], LTR
+    [result] = translate_pages(
+        TranslationPipeline(FixedReader([]), translator), [Image.new("RGB", (50, 50))], LTR
     )
 
     assert translator.calls == []
@@ -125,7 +129,7 @@ def test_a_translator_that_loses_balloons_is_an_error() -> None:
     )
 
     with pytest.raises(TranslatorError):
-        pipeline.translate([Image.new("RGB", (100, 50), "white")], LTR)
+        translate_pages(pipeline, [Image.new("RGB", (100, 50), "white")], LTR)
 
 
 def test_watermarks_and_drawing_fragments_are_left_untouched() -> None:
@@ -137,7 +141,7 @@ def test_watermarks_and_drawing_fragments_are_left_untouched() -> None:
     translator = NumberingTranslator()
     page = Image.new("RGB", (200, 300), "white")
 
-    [result] = TranslationPipeline(FixedReader(lines), translator).translate([page], LTR)
+    [result] = translate_pages(TranslationPipeline(FixedReader(lines), translator), [page], LTR)
 
     assert translator.calls == [["HELLO"]]
     assert [region.source_text for region in result.regions] == ["HELLO"]
@@ -188,8 +192,8 @@ def test_a_balloon_seen_before_keeps_its_first_translation() -> None:
     pipeline = TranslationPipeline(FixedReader(lines), translator)
     page = Image.new("RGB", (200, 100), "white")
 
-    [first] = pipeline.translate([page], LTR)
-    [second] = pipeline.translate([page], LTR)
+    [first] = translate_pages(pipeline, [page], LTR)
+    [second] = translate_pages(pipeline, [page], LTR)
 
     assert len(translator.calls) == 2
     assert first.regions[0].translated_text == "HELLO (chamada 1)"
@@ -201,7 +205,9 @@ def test_the_memory_is_per_language_pair() -> None:
     pipeline = TranslationPipeline(FixedReader(lines), VaryingTranslator())
     page = Image.new("RGB", (200, 100), "white")
 
-    pipeline.translate([page], LTR)
-    [spanish] = pipeline.translate([page], PipelineOptions("en", "es", "ltr", render_image=False))
+    translate_pages(pipeline, [page], LTR)
+    [spanish] = translate_pages(
+        pipeline, [page], PipelineOptions("en", "es", "ltr", render_image=False)
+    )
 
     assert spanish.regions[0].translated_text == "HELLO (chamada 2)"

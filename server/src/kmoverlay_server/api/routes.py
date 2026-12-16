@@ -1,10 +1,11 @@
 """Endpoints of the `/v1` API."""
 
 import json
+import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from http import HTTPStatus
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from pydantic import ValidationError
@@ -49,9 +50,11 @@ NOT_CACHED_MESSAGE = "Estas imagens ainda não foram traduzidas com estas opçõ
 INVALID_OPTIONS_MESSAGE = "As opções não seguem o contrato da API."
 MILLISECONDS_PER_SECOND = 1000
 
+logger = logging.getLogger(__name__)
+
 
 def create_api_router(
-    settings: ServerSettings, pipeline: PagePipeline, cache: ResultCache
+    settings: ServerSettings, pipeline: PagePipeline[Any], cache: ResultCache
 ) -> APIRouter:
     """Builds the `/v1` routes; every one of them requires the token."""
     router = APIRouter(
@@ -87,12 +90,13 @@ def create_api_router(
         if cached is not None:
             return json_response(cached)
         started = time.perf_counter()
+        timings: dict[str, int] = {}
         try:
             async with gate.turn(PRIORITIES[parsed_options.priority]):
                 # The reader scrolled away or the page closed while this waited.
                 if await request.is_disconnected():
                     return Response(status_code=CLIENT_CLOSED_REQUEST)
-                results = await run_in_threadpool(run_pipeline, pipeline, uploaded, parsed_options)
+                results = await run_stages(pipeline, uploaded, parsed_options, timings)
         except QueueFullError as error:
             raise ApiError(
                 HTTPStatus.TOO_MANY_REQUESTS, QUEUE_FULL_CODE, QUEUE_FULL_MESSAGE
@@ -101,10 +105,11 @@ def create_api_router(
             raise ApiError(
                 HTTPStatus.SERVICE_UNAVAILABLE, TRANSLATOR_UNAVAILABLE_CODE, str(error)
             ) from error
-        elapsed_ms = round((time.perf_counter() - started) * MILLISECONDS_PER_SECOND)
+        timings["total"] = elapsed_ms(started)
+        log_timings(len(uploaded), timings)
         body = (
             TranslateResponse(
-                pipeline_version=pipeline.version, results=results, timings_ms={"total": elapsed_ms}
+                pipeline_version=pipeline.version, results=results, timings_ms=timings
             )
             .model_dump_json()
             .encode("utf-8")
@@ -167,17 +172,60 @@ def cache_key(
     )
 
 
-def run_pipeline(
-    pipeline: PagePipeline, uploaded: Sequence[UploadedImage], options: TranslateOptions
+async def run_stages(
+    pipeline: PagePipeline[Any],
+    uploaded: Sequence[UploadedImage],
+    options: TranslateOptions,
+    timings: dict[str, int],
 ) -> list[ImageResult]:
-    """Runs the pipeline and encodes the results; CPU-bound, so it runs in a worker thread."""
-    page_results = pipeline.translate(
-        [image.image for image in uploaded], to_pipeline_options(options)
+    """Runs each stage of the pipeline in a worker thread and records how long it took."""
+    pipeline_options = to_pipeline_options(options)
+    images = [image.image for image in uploaded]
+    work = await timed(timings, "read", pipeline.read, images, pipeline_options)
+    work = await timed(timings, "translate", pipeline.translate_text, work, pipeline_options)
+    return await timed(
+        timings, "render", render_results, pipeline, work, uploaded, pipeline_options
     )
+
+
+async def timed[Result](
+    timings: dict[str, int], stage: str, function: Callable[..., Result], *arguments: Any
+) -> Result:
+    """Runs a blocking stage in a worker thread, so the server keeps answering meanwhile."""
+    started = time.perf_counter()
+    result = await run_in_threadpool(function, *arguments)
+    timings[stage] = elapsed_ms(started)
+    return result
+
+
+def render_results(
+    pipeline: PagePipeline[Any],
+    work: Any,
+    uploaded: Sequence[UploadedImage],
+    options: PipelineOptions,
+) -> list[ImageResult]:
+    """Writes the translations and encodes the results in the format of the contract."""
+    page_results = pipeline.render(work, options)
     return [
         to_image_result(image.sha256, result)
         for image, result in zip(uploaded, page_results, strict=True)
     ]
+
+
+def elapsed_ms(started: float) -> int:
+    return round((time.perf_counter() - started) * MILLISECONDS_PER_SECOND)
+
+
+def log_timings(image_count: int, timings: dict[str, int]) -> None:
+    """One line per translation, without any text of the pages."""
+    logger.info(
+        "%d imagem(ns) em %d ms (leitura %d ms, tradução %d ms, desenho %d ms)",
+        image_count,
+        timings["total"],
+        timings["read"],
+        timings["translate"],
+        timings["render"],
+    )
 
 
 def to_pipeline_options(options: TranslateOptions) -> PipelineOptions:

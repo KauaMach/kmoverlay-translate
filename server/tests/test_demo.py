@@ -7,7 +7,7 @@ from PIL import Image
 
 from kmoverlay_server.demo.demo_pages import PAGE_COUNT, PAGE_HEIGHT, PAGE_WIDTH, demo_page_png
 from kmoverlay_server.pipeline.demo_pipeline import BANNER_TEXT, DemoPipeline
-from kmoverlay_server.pipeline.page_pipeline import PipelineOptions
+from kmoverlay_server.pipeline.page_pipeline import PipelineOptions, translate_pages
 
 REGIONS_ONLY = PipelineOptions("en", "pt-BR", "ltr", render_image=False)
 
@@ -48,7 +48,7 @@ def test_the_demo_pipeline_waits_the_configured_time() -> None:
     waits: list[float] = []
     pipeline = DemoPipeline(delay_ms=250, sleep=waits.append)
 
-    [result] = pipeline.translate([Image.new("RGB", (100, 100))], REGIONS_ONLY)
+    [result] = translate_pages(pipeline, [Image.new("RGB", (100, 100))], REGIONS_ONLY)
 
     assert waits == [0.25]
     assert result.image is None

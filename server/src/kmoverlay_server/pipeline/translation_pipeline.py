@@ -1,6 +1,8 @@
 """The real pipeline: read the text, translate it, erase the original and write the translation."""
 
+import itertools
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
 
 from PIL import Image
 
@@ -18,8 +20,22 @@ WRONG_COUNT_MESSAGE = "O tradutor devolveu um número de traduções diferente d
 SEGMENT_MEMORY_SIZE = 2000
 
 
+@dataclass(frozen=True)
+class PageWork:
+    """A request between the stages of the pipeline."""
+
+    pages: tuple[Image.Image, ...]
+    """The images as they are processed: each one alone, or strip slices joined in one."""
+    slice_heights: tuple[int, ...] | None
+    """Heights of the joined slices, to cut the results back; `None` when nothing was joined."""
+    blocks: tuple[tuple[TextBlock, ...], ...]
+    """The balloons of each processed page, in reading order."""
+    translations: tuple[tuple[str, ...], ...] = ()
+    """One translation per balloon, filled by `translate_text`."""
+
+
 class TranslationPipeline:
-    """Reads, translates, erases and renders; implements `PagePipeline`."""
+    """Reads, translates, erases and renders; implements `PagePipeline[PageWork]`."""
 
     gpu_name: str | None = None
     models_loaded = True
@@ -38,14 +54,42 @@ class TranslationPipeline:
         """Changes when the reader or the translator changes, so caches never mix them."""
         return f"{PIPELINE_VERSION}+{self._reader.name}+{self._translator.version}"
 
-    def translate(
-        self, images: Sequence[Image.Image], options: PipelineOptions
-    ) -> list[PageResult]:
-        """Translates the images; consecutive strip slices are joined so no balloon is cut."""
+    def read(self, images: Sequence[Image.Image], options: PipelineOptions) -> PageWork:
+        """Finds the balloons; consecutive strip slices are joined so no balloon is cut."""
         if options.reading_direction == "strip" and len(images) > 1 and _same_width(images):
-            [joined] = self._translate_pages([_stack(images)], options)
-            return _split(joined, [image.height for image in images])
-        return self._translate_pages(images, options)
+            pages: tuple[Image.Image, ...] = (_stack(images),)
+            heights: tuple[int, ...] | None = tuple(image.height for image in images)
+        else:
+            pages = tuple(images)
+            heights = None
+        blocks = tuple(tuple(self._story_blocks(page, options)) for page in pages)
+        return PageWork(pages=pages, slice_heights=heights, blocks=blocks)
+
+    def translate_text(self, work: PageWork, options: PipelineOptions) -> PageWork:
+        """Translates every balloon of the request in one go, so the translator sees it all.
+
+        Raises:
+            TranslatorError: when the translator fails or loses balloons.
+        """
+        segments = [block.text for page_blocks in work.blocks for block in page_blocks]
+        remaining = iter(self._translate(segments, options))
+        translations = tuple(
+            tuple(itertools.islice(remaining, len(page_blocks))) for page_blocks in work.blocks
+        )
+        return replace(work, translations=translations)
+
+    def render(self, work: PageWork, options: PipelineOptions) -> list[PageResult]:
+        """Erases the original text and writes the translations; joined slices are cut back."""
+        results = [
+            _page_result(page, list(blocks), list(translations), options.render_image)
+            for page, blocks, translations in zip(
+                work.pages, work.blocks, work.translations, strict=True
+            )
+        ]
+        if work.slice_heights is None:
+            return results
+        [joined] = results
+        return _split(joined, work.slice_heights)
 
     def warm_up(self) -> None:
         """Loads the OCR and the translation model.
@@ -56,20 +100,6 @@ class TranslationPipeline:
         self._reader.warm_up()
         self._translator.warm_up()
 
-    def _translate_pages(
-        self, images: Sequence[Image.Image], options: PipelineOptions
-    ) -> list[PageResult]:
-        pages = [(image, self._story_blocks(image, options)) for image in images]
-        segments = [block.text for _, blocks in pages for block in blocks]
-        translations = self._translate(segments, options)
-        results = []
-        start = 0
-        for image, blocks in pages:
-            page_translations = translations[start : start + len(blocks)]
-            start += len(blocks)
-            results.append(_page_result(image, blocks, page_translations, options.render_image))
-        return results
-
     def _story_blocks(self, image: Image.Image, options: PipelineOptions) -> list[TextBlock]:
         blocks = group_lines(self._reader.read(image), options.reading_direction)
         return [block for block in blocks if is_story_text(block.text, options.source_language)]
@@ -77,7 +107,6 @@ class TranslationPipeline:
     def _translate(self, segments: list[str], options: PipelineOptions) -> list[str]:
         if not segments:
             return []
-        # One call for every balloon of the request, so the translator sees the whole page.
         translations = self._translator.translate(
             segments, TranslationRequest(options.source_language, options.target_language)
         )

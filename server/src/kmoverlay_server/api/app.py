@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -17,7 +18,7 @@ from kmoverlay_server.warm_up import start_warm_up
 BYTES_PER_MEGABYTE = 1024 * 1024
 
 
-def create_app(settings: ServerSettings, pipeline: PagePipeline) -> FastAPI:
+def create_app(settings: ServerSettings, pipeline: PagePipeline[Any]) -> FastAPI:
     """Creates the server application.
 
     - No CORS headers: web pages cannot read the answers, and the extension does

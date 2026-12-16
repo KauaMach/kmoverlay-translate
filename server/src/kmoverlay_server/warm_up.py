@@ -3,6 +3,7 @@
 import logging
 import threading
 import time
+from typing import Any
 
 from kmoverlay_server.pipeline.page_pipeline import PagePipeline
 from kmoverlay_server.pipeline.translators import TranslatorError
@@ -10,7 +11,7 @@ from kmoverlay_server.pipeline.translators import TranslatorError
 logger = logging.getLogger(__name__)
 
 
-def start_warm_up(pipeline: PagePipeline) -> threading.Thread:
+def start_warm_up(pipeline: PagePipeline[Any]) -> threading.Thread:
     """Loads the pipeline models in a background thread; the server answers meanwhile.
 
     A request that arrives before the models are loaded simply waits for them,
@@ -23,7 +24,7 @@ def start_warm_up(pipeline: PagePipeline) -> threading.Thread:
     return thread
 
 
-def warm_up(pipeline: PagePipeline) -> None:
+def warm_up(pipeline: PagePipeline[Any]) -> None:
     """Loads the models and logs how long it took, or why it failed (never raises)."""
     started = time.perf_counter()
     logger.info("Carregando os modelos (%s)...", pipeline.translator_name)

@@ -14,7 +14,7 @@ from kmoverlay_server.pipeline.demo_pipeline import (
     DEMO_PIPELINE_VERSION,
     MIN_BANNER_HEIGHT,
 )
-from kmoverlay_server.pipeline.page_pipeline import PageResult, PipelineOptions
+from kmoverlay_server.pipeline.page_pipeline import PipelineOptions
 from kmoverlay_server.pipeline.translators import TranslatorError
 from kmoverlay_server.settings import ServerSettings
 from tests.conftest import TEST_TOKEN, CountingPipeline, make_client, png_bytes
@@ -86,7 +86,7 @@ def test_translate_returns_the_marked_image(
     assert response.status_code == 200
     body = response.json()
     assert body["pipeline_version"] == DEMO_PIPELINE_VERSION
-    assert "total" in body["timings_ms"]
+    assert set(body["timings_ms"]) == {"read", "translate", "render", "total"}
     [result] = body["results"]
     assert result["image_sha256"] == hashlib.sha256(original).hexdigest()
     assert result["regions"][0]["translated_text"] == BANNER_TEXT
@@ -208,9 +208,9 @@ def test_unknown_routes_use_the_error_format(client: TestClient) -> None:
 
 
 class FailingPipeline(CountingPipeline):
-    def translate(
+    def read(
         self, images: Sequence[Image.Image], options: PipelineOptions
-    ) -> list[PageResult]:
+    ) -> tuple[Image.Image, ...]:
         raise RuntimeError("secret internal detail")
 
 
@@ -227,9 +227,9 @@ def test_unexpected_errors_hide_the_details(auth_headers: dict[str, str]) -> Non
 
 
 class UnavailableTranslatorPipeline(CountingPipeline):
-    def translate(
-        self, images: Sequence[Image.Image], options: PipelineOptions
-    ) -> list[PageResult]:
+    def translate_text(
+        self, work: tuple[Image.Image, ...], options: PipelineOptions
+    ) -> tuple[Image.Image, ...]:
         raise TranslatorError("O Ollama não está rodando em http://127.0.0.1:11434.")
 
 

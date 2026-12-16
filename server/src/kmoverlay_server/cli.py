@@ -7,6 +7,7 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from PIL import Image, UnidentifiedImageError
@@ -14,7 +15,7 @@ from PIL import Image, UnidentifiedImageError
 from kmoverlay_server.api.app import create_app
 from kmoverlay_server.pipeline.demo_pipeline import DemoPipeline
 from kmoverlay_server.pipeline.ocr_readers.rapidocr_reader import RapidOcrReader
-from kmoverlay_server.pipeline.page_pipeline import PagePipeline, PipelineOptions
+from kmoverlay_server.pipeline.page_pipeline import PagePipeline, PipelineOptions, translate_pages
 from kmoverlay_server.pipeline.translation_pipeline import TranslationPipeline
 from kmoverlay_server.pipeline.translators import Translator, TranslatorError
 from kmoverlay_server.pipeline.translators.ollama import (
@@ -101,7 +102,7 @@ def serve_command(env_file: Path) -> int:
     return EXIT_OK
 
 
-def create_server_pipeline(settings: ServerSettings) -> PagePipeline:
+def create_server_pipeline(settings: ServerSettings) -> PagePipeline[Any]:
     """The pipeline chosen in `KMOVERLAY_PIPELINE`: the real one, or the demonstration one."""
     if settings.pipeline == "demo":
         return DemoPipeline(settings.demo_delay_ms)
@@ -130,7 +131,7 @@ def translate_command(arguments: argparse.Namespace) -> int:
     )
     started = time.perf_counter()
     try:
-        [result] = pipeline.translate([image], options)
+        [result] = translate_pages(pipeline, [image], options)
     except TranslatorError as error:
         print(f"Falha na tradução: {error}", file=sys.stderr)
         return EXIT_TRANSLATION_ERROR
