@@ -195,7 +195,8 @@ function renderLanguageField(
 function renderPage(page: PageView, handlers: PopupHandlers): HTMLElement[] {
   const fill = h('div', { class: 'popup__progress-fill' });
   fill.style.width = `${page.progressPercent}%`;
-  return [
+  // A page where only the text is translated has no pages to count.
+  const chapter = page.totalImages === 0 ? [] : [
     h('section', { class: 'popup__section popup__chapter', 'aria-labelledby': CHAPTER_TITLE_ID }, [
       h('div', { class: 'popup__chapter-header' }, [
         h('h2', { class: 'popup__chapter-title', id: CHAPTER_TITLE_ID }, ['Neste capítulo']),
@@ -216,6 +217,9 @@ function renderPage(page: PageView, handlers: PopupHandlers): HTMLElement[] {
       ),
       h('p', { class: 'popup__hint' }, ['As próximas páginas são preparadas antes de você chegar nelas.']),
     ]),
+  ];
+  return [
+    ...chapter,
     h('div', { class: 'popup__actions' }, [
       h(
         'button',

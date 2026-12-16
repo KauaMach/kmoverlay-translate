@@ -331,6 +331,16 @@ describe('startPopup: page', () => {
     const tabId = sendMessage.mock.calls[0]?.[0];
     expect(sendMessage).toHaveBeenCalledWith(tabId, { type: 'toggle-original' });
   });
+
+  it('shows only the toggle on a page where just the text is translated', async () => {
+    mockContentScript(() => ({ translatedImages: 0, totalImages: 0, showingOriginal: false }));
+    answerServerChecks(ONLINE);
+    await enableReaderSite();
+    await startPopup(root);
+
+    expect(root.querySelector('[role="progressbar"]')).toBeNull();
+    expect(control(CONTROL_IDS.toggleOriginal).textContent).toBe('Mostrar originalAlt+T');
+  });
 });
 
 describe('startPopup: options and failures', () => {
