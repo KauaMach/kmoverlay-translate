@@ -50,9 +50,9 @@ async function move(...changes: Array<[Element, ProximityChange]>): Promise<void
 }
 
 /** A strip slice laid out at `top` (happy-dom has no layout, so the box is given). */
-function addSlice(name: string, top: number): HTMLImageElement {
-  const image = addImage(name, 720, 1000);
-  const box = { left: 100, top, bottom: top + 1000, right: 820, width: 720, height: 1000, x: 100, y: top };
+function addSlice(name: string, top: number, height = 1000): HTMLImageElement {
+  const image = addImage(name, 720, height);
+  const box = { left: 100, top, bottom: top + height, right: 820, width: 720, height, x: 100, y: top };
   Object.defineProperty(image, 'getBoundingClientRect', { value: () => ({ ...box, toJSON: () => box }) });
   return image;
 }
@@ -234,7 +234,7 @@ describe('createPageTranslator with webtoon strips', () => {
     return (translation?.request.images ?? []).map((entry) => [entry.url.replace(`https://${HOST}/`, ''), entry.context]);
   }
 
-  it('translates touching slices together, with their neighbors as context', async () => {
+  it('sends the slice on screen alone, then the next ones together, with their neighbors as context', async () => {
     const slices = [0, 1, 2, 3, 4].map((index) => addSlice(`slice-${index}`, index * 1000));
     translator.applySettings(enabledSettings());
 
@@ -248,33 +248,54 @@ describe('createPageTranslator with webtoon strips', () => {
     expect(urls(translations[0])).toEqual([
       ['slice-0.png', true],
       ['slice-1.png', false],
-      ['slice-2.png', false],
-      ['slice-3.png', false],
-      ['slice-4.png', true],
+      ['slice-2.png', true],
     ]);
     expect(urls(translations[1])).toEqual([
-      ['slice-3.png', true],
+      ['slice-1.png', true],
+      ['slice-2.png', false],
+      ['slice-3.png', false],
       ['slice-4.png', false],
     ]);
 
-    const [one, two] = ['one', 'two'].map((name) => `data:image/webp;base64,${name}`);
-    translations[0]?.finish({
+    const [one, two, three] = ['one', 'two', 'three'].map((name) => `data:image/webp;base64,${name}`);
+    translations[0]?.finish({ state: 'translated', images: [translatedPage(one)] });
+    translations[1]?.finish({
       state: 'translated',
-      images: [translatedPage(one), translatedPage(two), { width: 720, height: 1000, patches: [] }],
+      images: [translatedPage(two), translatedPage(three), { width: 720, height: 1000, patches: [] }],
     });
 
-    const [, second, third, fourth] = layers();
+    const [, second, third, , fifth] = layers();
     expect(shownPatches(second!).map((patch) => patch.getAttribute('src'))).toEqual([one]);
     expect(shownPatches(third!).map((patch) => patch.getAttribute('src'))).toEqual([two]);
     // A slice without text is translated too: there is just nothing to draw.
-    expect(shownPatches(fourth!)).toEqual([]);
-    expect(translator.pageStatus()).toMatchObject({ translatedImages: 3, totalImages: 5 });
+    expect(shownPatches(fifth!)).toEqual([]);
+    expect(translator.pageStatus()).toMatchObject({ translatedImages: 4, totalImages: 5 });
+  });
+
+  it('sends tall slices one per request, so the reader never waits for a long batch', async () => {
+    const sliceHeight = 12_800;
+    const slices = [0, 1, 2].map((index) => addSlice(`slice-${index}`, index * sliceHeight, sliceHeight));
+    translator.applySettings(enabledSettings());
+
+    await move([slices[0]!, { near: true }], [slices[1]!, { near: true }], [slices[2]!, { near: true }]);
+
+    expect(translations.map((translation) => urls(translation))).toEqual([
+      [
+        ['slice-0.png', false],
+        ['slice-1.png', true],
+      ],
+      [
+        ['slice-0.png', true],
+        ['slice-1.png', false],
+        ['slice-2.png', true],
+      ],
+    ]);
   });
 
   it('marks every slice of the batch as failed when the request fails', async () => {
     const slices = [0, 1].map((index) => addSlice(`slice-${index}`, index * 1000));
     translator.applySettings(enabledSettings());
-    await move([slices[0]!, { near: true, visible: true }], [slices[1]!, { near: true }]);
+    await move([slices[0]!, { near: true }], [slices[1]!, { near: true }]);
 
     translations[0]?.finish({ state: 'error', reason: 'Servidor não encontrado.' });
 
@@ -287,11 +308,7 @@ describe('createPageTranslator with webtoon strips', () => {
   it('sends the other slices again when one of them leaves the page mid-request', async () => {
     const slices = [0, 1, 2].map((index) => addSlice(`slice-${index}`, index * 1000));
     translator.applySettings(enabledSettings());
-    await move(
-      [slices[0]!, { near: true, visible: true }],
-      [slices[1]!, { near: true }],
-      [slices[2]!, { near: true }],
-    );
+    await move([slices[0]!, { near: true }], [slices[1]!, { near: true }], [slices[2]!, { near: true }]);
     expect(urls(translations[0]).map(([url]) => url)).toEqual(['slice-0.png', 'slice-1.png', 'slice-2.png']);
 
     slices[1]!.remove();

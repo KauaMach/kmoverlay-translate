@@ -6,6 +6,12 @@ export const STRIP_MAX_GAP_PX = 4;
 export const STRIP_ALIGNMENT_TOLERANCE_PX = 2;
 /** Slices translated together, plus one context slice on each side. */
 export const STRIP_BATCH_SIZE = MAX_IMAGES_PER_REQUEST - 2;
+/**
+ * Most strip translated in one request, in widths of the strip: about four
+ * webtoon slices. Taller slices go one per request, so a batch never keeps the
+ * reader waiting for long.
+ */
+export const MAX_BATCH_HEIGHT_WIDTHS = 6;
 
 /** The part of a `DOMRect` the strip test needs (viewport coordinates). */
 export interface ImageBox {

@@ -5,7 +5,7 @@ import type { SourceLanguage, TargetLanguage } from '@/utils/languages';
 import { isLargeEnough, translatableImageUrl } from './image-candidates';
 import { createImageLayer, type ImageLayer } from './image-layer';
 import type { ProximityCallback, ProximityChange, ProximityObserver } from './proximity-observer';
-import { continuesStrip, STRIP_BATCH_SIZE } from './strip-neighbors';
+import { continuesStrip, MAX_BATCH_HEIGHT_WIDTHS, STRIP_BATCH_SIZE } from './strip-neighbors';
 import { TranslationQueue } from './translation-queue';
 import type { TranslationHandle, TranslationStarter } from './translation-port';
 
@@ -167,13 +167,25 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
     return undefined;
   }
 
-  /** `first` and the queued strip slices that follow it, so balloons between them are read whole. */
+  /**
+   * `first` and the queued strip slices that follow it, so balloons between
+   * them are read whole. A slice on screen goes alone, to show as soon as
+   * possible; slices ahead of the reader go together up to a total height.
+   */
   function collectStripBatch(first: TrackedImage): TrackedImage[] {
     const batch = [first];
+    if (first.visible) {
+      return batch;
+    }
+    let height = heightInWidths(first.element);
     let last = first;
     while (batch.length < STRIP_BATCH_SIZE) {
       const below = stripNeighbor(last, 'below');
       if (below === undefined || below.status !== 'queued') {
+        break;
+      }
+      height += heightInWidths(below.element);
+      if (height > MAX_BATCH_HEIGHT_WIDTHS) {
         break;
       }
       queue.remove(below.element);
@@ -485,4 +497,9 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
       deactivate();
     },
   };
+}
+
+/** How much strip an image holds, in widths of itself (the size the server reads). */
+function heightInWidths(image: HTMLImageElement): number {
+  return image.naturalWidth > 0 ? image.naturalHeight / image.naturalWidth : 0;
 }
