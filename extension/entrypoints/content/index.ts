@@ -2,6 +2,7 @@ import { browser } from 'wxt/browser';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { isContentRequest, reportQueueSize } from '@/utils/messages';
 import { loadSettings, watchSettings } from '@/utils/settings';
+import { inliningPageBlobs } from './page-blobs';
 import { createPageTranslator } from './page-translator';
 import { createProximityObserver } from './proximity-observer';
 import { startTranslation } from './translation-port';
@@ -22,7 +23,7 @@ export default defineContentScript({
     scope[STARTED_FLAG] = true;
 
     const translator = createPageTranslator(location.hostname, {
-      startTranslation,
+      startTranslation: inliningPageBlobs(startTranslation),
       createProximityObserver,
       reportQueueSize: (pending) => {
         reportQueueSize(pending).catch((error: unknown) => {

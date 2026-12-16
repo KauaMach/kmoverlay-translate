@@ -68,11 +68,12 @@ describe('image candidates', () => {
     expect(isLargeEnough(image('banner.png', 900, 120))).toBe(false);
   });
 
-  it('returns an absolute URL and skips what the background cannot download', () => {
+  it('returns an absolute URL and skips what the extension cannot read', () => {
     // `currentSrc` is already resolved against the page, as in browsers.
     expect(translatableImageUrl(image('/pages/1.png', 1, 1))).toBe(new URL('/pages/1.png', document.baseURI).href);
     expect(translatableImageUrl(image('data:image/png;base64,AAAA', 1, 1))).toBe('data:image/png;base64,AAAA');
-    expect(translatableImageUrl(image('blob:https://leitor.exemplo/123', 1, 1))).toBeNull();
+    expect(translatableImageUrl(image('blob:https://leitor.exemplo/123', 1, 1))).toBe('blob:https://leitor.exemplo/123');
+    expect(translatableImageUrl(image('chrome-extension://abcdef/page.png', 1, 1))).toBeNull();
     expect(translatableImageUrl(document.createElement('img'))).toBeNull();
   });
 });
