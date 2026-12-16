@@ -2,7 +2,10 @@ import base64
 import hashlib
 import io
 import json
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -22,6 +25,8 @@ from tests.conftest import TEST_TOKEN, CountingPipeline, make_client, png_bytes
 
 OPTIONS = {"source_lang": "en", "target_lang": "pt-BR"}
 COLOR_TOLERANCE = 12
+# Longest wait for the server threads in the concurrency tests.
+WAIT_SECONDS = 5
 
 
 def translate(
@@ -199,6 +204,66 @@ def test_context_slices_must_be_the_ends_of_a_strip(
     response = translate(client, auth_headers, [png_bytes()] * 3, options)
 
     assert (response.status_code, error_code(response)) == (422, "invalid-request")
+
+
+class HeldPipeline(CountingPipeline):
+    """Holds every translation until the test releases it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.translating = threading.Event()
+        self.release = threading.Event()
+
+    def translate_text(
+        self, work: tuple[Image.Image, ...], options: PipelineOptions
+    ) -> tuple[Image.Image, ...]:
+        self.translating.set()
+        assert self.release.wait(timeout=WAIT_SECONDS)
+        return super().translate_text(work, options)
+
+
+def wait_for(condition: Callable[[], bool]) -> bool:
+    deadline = time.monotonic() + WAIT_SECONDS
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return condition()
+
+
+def test_one_request_is_read_while_another_is_translated(auth_headers: dict[str, str]) -> None:
+    pipeline = HeldPipeline()
+    with (
+        make_client(ServerSettings(token=TEST_TOKEN), pipeline) as client,
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        first = executor.submit(translate, client, auth_headers, [png_bytes(color=(1, 1, 1))])
+        assert pipeline.translating.wait(timeout=WAIT_SECONDS)
+        second = executor.submit(translate, client, auth_headers, [png_bytes(color=(2, 2, 2))])
+
+        # The second page is read while the model still holds the first.
+        read_meanwhile = wait_for(lambda: pipeline.calls == 2)
+        pipeline.release.set()
+
+        assert [first.result().status_code, second.result().status_code] == [200, 200]
+    assert read_meanwhile
+
+
+def test_identical_requests_at_the_same_time_share_the_work(
+    auth_headers: dict[str, str],
+) -> None:
+    pipeline = HeldPipeline()
+    with (
+        make_client(ServerSettings(token=TEST_TOKEN), pipeline) as client,
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        first = executor.submit(translate, client, auth_headers, [png_bytes()])
+        assert pipeline.translating.wait(timeout=WAIT_SECONDS)
+        second = executor.submit(translate, client, auth_headers, [png_bytes()])
+        # Without sharing, the second request would be read now (the OCR is free).
+        time.sleep(0.3)
+        pipeline.release.set()
+
+        assert first.result().json() == second.result().json()
+    assert pipeline.calls == 1
 
 
 def test_repeated_requests_come_from_the_cache(

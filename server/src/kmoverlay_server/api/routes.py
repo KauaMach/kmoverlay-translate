@@ -3,7 +3,9 @@
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Annotated, Any
 
@@ -33,8 +35,11 @@ from kmoverlay_server.api.schemas import (
 from kmoverlay_server.job_queue import (
     PRIORITY_PREFETCH,
     PRIORITY_VISIBLE,
+    AbandonedJobError,
+    EveryoneLeft,
     PriorityGate,
     QueueFullError,
+    SharedJobs,
 )
 from kmoverlay_server.pipeline.page_pipeline import PagePipeline, PageResult, PipelineOptions
 from kmoverlay_server.pipeline.translators import TranslatorError
@@ -66,6 +71,16 @@ PATCH_MARGIN = 2
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class StageGates:
+    """One gate per piece of hardware, so the stages of different requests overlap."""
+
+    reader: PriorityGate
+    """The OCR, which uses every processor core."""
+    translator: PriorityGate
+    """The translation model, alone on the graphics card."""
+
+
 def create_api_router(
     settings: ServerSettings, pipeline: PagePipeline[Any], cache: ResultCache
 ) -> APIRouter:
@@ -73,8 +88,8 @@ def create_api_router(
     router = APIRouter(
         prefix="/v1", dependencies=[Depends(create_token_dependency(settings.token))]
     )
-    # One job at a time, because the models share a single GPU; pages on screen go first.
-    gate = PriorityGate()
+    gates = StageGates(reader=PriorityGate(), translator=PriorityGate())
+    jobs = SharedJobs[bytes]()
 
     @router.get("/health")
     async def health() -> HealthResponse:
@@ -103,14 +118,16 @@ def create_api_router(
         cached = cache.get(key)
         if cached is not None:
             return json_response(cached)
-        started = time.perf_counter()
-        timings: dict[str, int] = {}
+
+        async def produce(everyone_left: EveryoneLeft) -> bytes:
+            return await translate_request(
+                pipeline, cache, gates, key, uploaded, parsed_options, everyone_left
+            )
+
         try:
-            async with gate.turn(PRIORITIES[parsed_options.priority]):
-                # The reader scrolled away or the page closed while this waited.
-                if await request.is_disconnected():
-                    return Response(status_code=CLIENT_CLOSED_REQUEST)
-                results = await run_stages(pipeline, uploaded, parsed_options, timings)
+            body = await jobs.run(key, request, produce)
+        except AbandonedJobError:
+            return Response(status_code=CLIENT_CLOSED_REQUEST)
         except QueueFullError as error:
             raise ApiError(
                 HTTPStatus.TOO_MANY_REQUESTS, QUEUE_FULL_CODE, QUEUE_FULL_MESSAGE
@@ -119,16 +136,6 @@ def create_api_router(
             raise ApiError(
                 HTTPStatus.SERVICE_UNAVAILABLE, TRANSLATOR_UNAVAILABLE_CODE, str(error)
             ) from error
-        timings["total"] = elapsed_ms(started)
-        log_timings(len(uploaded), timings)
-        body = (
-            TranslateResponse(
-                pipeline_version=pipeline.version, results=results, timings_ms=timings
-            )
-            .model_dump_json()
-            .encode("utf-8")
-        )
-        cache.put(key, body)
         return json_response(body)
 
     @router.post("/lookup", response_model=TranslateResponse)
@@ -201,27 +208,65 @@ def cache_key(
     )
 
 
-async def run_stages(
+async def translate_request(
     pipeline: PagePipeline[Any],
+    cache: ResultCache,
+    gates: StageGates,
+    key: str,
     uploaded: Sequence[UploadedImage],
     options: TranslateOptions,
-    timings: dict[str, int],
-) -> list[ImageResult]:
-    """Runs each stage of the pipeline in a worker thread and records how long it took."""
+    everyone_left: EveryoneLeft,
+) -> bytes:
+    """Runs the stages of a request, each behind the gate of its hardware, and caches the answer.
+
+    The OCR of one request thus runs while the model translates another.
+
+    Raises:
+        AbandonedJobError: when every reader left before a stage began.
+        QueueFullError: when too many requests wait for a stage.
+        TranslatorError: when the translator fails.
+    """
+    cached = cache.get(key)
+    if cached is not None:
+        # An identical request finished while this one was being received.
+        return cached
+    started = time.perf_counter()
+    timings: dict[str, int] = {}
+    priority = PRIORITIES[options.priority]
     pipeline_options = to_pipeline_options(options)
     images = pipeline_images(uploaded, options.context_indexes)
-    work = await timed(timings, "read", pipeline.read, images, pipeline_options)
-    work = await timed(timings, "translate", pipeline.translate_text, work, pipeline_options)
-    return await timed(
-        timings,
-        "render",
-        render_results,
-        pipeline,
-        work,
-        uploaded,
-        pipeline_options,
-        options,
+    async with stage_turn(gates.reader, priority, everyone_left):
+        work = await timed(timings, "read", pipeline.read, images, pipeline_options)
+    async with stage_turn(gates.translator, priority, everyone_left):
+        work = await timed(timings, "translate", pipeline.translate_text, work, pipeline_options)
+    # Drawing takes a fraction of a second: it does not wait for the OCR of other requests.
+    results = await timed(
+        timings, "render", render_results, pipeline, work, uploaded, pipeline_options, options
     )
+    timings["total"] = elapsed_ms(started)
+    log_timings(len(uploaded), timings)
+    body = (
+        TranslateResponse(pipeline_version=pipeline.version, results=results, timings_ms=timings)
+        .model_dump_json()
+        .encode("utf-8")
+    )
+    cache.put(key, body)
+    return body
+
+
+@asynccontextmanager
+async def stage_turn(
+    gate: PriorityGate, priority: int, everyone_left: EveryoneLeft
+) -> AsyncIterator[None]:
+    """The turn of a stage, unless the readers scrolled away or closed the page meanwhile.
+
+    Raises:
+        AbandonedJobError: when nobody waits for the result anymore.
+    """
+    async with gate.turn(priority):
+        if await everyone_left():
+            raise AbandonedJobError
+        yield
 
 
 async def timed[Result](

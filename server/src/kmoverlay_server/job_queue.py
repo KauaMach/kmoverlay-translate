@@ -1,10 +1,14 @@
-"""One translation at a time (the models share a single GPU), best priority first."""
+"""Scheduling of the work: gates that give a resource to one job at a time,
+best priority first, and jobs shared by identical requests."""
 
 import asyncio
 import heapq
 import itertools
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from functools import partial
+from typing import Protocol
 
 PRIORITY_VISIBLE = 0
 PRIORITY_PREFETCH = 1
@@ -69,3 +73,71 @@ class PriorityGate:
                 future.set_result(None)
                 return
         self._busy = False
+
+
+class Client(Protocol):
+    """Someone waiting for a job: a request whose reader may go away."""
+
+    async def is_disconnected(self) -> bool: ...
+
+
+class AbandonedJobError(RuntimeError):
+    """Everyone waiting for a job went away, so it stopped early."""
+
+
+EveryoneLeft = Callable[[], Awaitable[bool]]
+"""Tells a job, at its checkpoints, whether nobody waits for it anymore."""
+
+
+@dataclass(eq=False)
+class _SharedJob[Result]:
+    clients: list[Client]
+    task: asyncio.Task[Result] = field(init=False)
+
+    async def everyone_left(self) -> bool:
+        # Clients may join while the others are checked; they stay.
+        gone = [client for client in list(self.clients) if await client.is_disconnected()]
+        for client in gone:
+            self.clients.remove(client)
+        return not self.clients
+
+
+class SharedJobs[Result]:
+    """Runs one job per key at a time; an identical request waits for the running one.
+
+    A reader whose connection drops while waiting (and retries) thus does not
+    start the same work twice.
+    """
+
+    def __init__(self) -> None:
+        self._running: dict[str, _SharedJob[Result]] = {}
+
+    async def run(
+        self,
+        key: str,
+        client: Client,
+        work: Callable[[EveryoneLeft], Awaitable[Result]],
+    ) -> Result:
+        """Result of the job for `key`, started with `work` unless it already runs.
+
+        Raises:
+            AbandonedJobError: when every client left before the job finished.
+        """
+        job = self._running.get(key)
+        # A finished job may still be listed for a moment; it may have been abandoned.
+        if job is None or job.task.done():
+            job = _SharedJob[Result]([client])
+            job.task = asyncio.ensure_future(work(job.everyone_left))
+            job.task.add_done_callback(partial(self._finished, key, job))
+            self._running[key] = job
+        else:
+            job.clients.append(client)
+        # A client that gives up does not cancel the job of the others.
+        return await asyncio.shield(job.task)
+
+    def _finished(self, key: str, job: _SharedJob[Result], task: asyncio.Task[Result]) -> None:
+        if self._running.get(key) is job:
+            del self._running[key]
+        if not task.cancelled():
+            # Read here so a failure nobody awaited is not reported as lost.
+            task.exception()

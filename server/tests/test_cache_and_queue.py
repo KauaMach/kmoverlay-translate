@@ -9,8 +9,11 @@ import pytest
 from kmoverlay_server.job_queue import (
     PRIORITY_PREFETCH,
     PRIORITY_VISIBLE,
+    AbandonedJobError,
+    EveryoneLeft,
     PriorityGate,
     QueueFullError,
+    SharedJobs,
 )
 from kmoverlay_server.result_cache import DiskResultCache
 from kmoverlay_server.settings import (
@@ -196,3 +199,79 @@ async def scenario_cancelled_jobs_do_not_block_the_queue() -> None:
     assert finished == ["holder", "last"]
     assert cancelled.cancelled()
     assert gate.waiting == 0
+
+
+class FakeClient:
+    def __init__(self) -> None:
+        self.gone = False
+
+    async def is_disconnected(self) -> bool:
+        return self.gone
+
+
+def test_identical_requests_share_one_job() -> None:
+    asyncio.run(scenario_identical_requests_share_one_job())
+
+
+async def scenario_identical_requests_share_one_job() -> None:
+    jobs = SharedJobs[str]()
+    runs: list[str] = []
+    release = asyncio.Event()
+
+    async def work(everyone_left: EveryoneLeft) -> str:
+        runs.append("run")
+        await release.wait()
+        return "translated"
+
+    first = asyncio.create_task(jobs.run("page", FakeClient(), work))
+    second = asyncio.create_task(jobs.run("page", FakeClient(), work))
+    await asyncio.sleep(0)
+    release.set()
+
+    assert await asyncio.gather(first, second) == ["translated", "translated"]
+    assert runs == ["run"]
+
+
+def test_a_job_stops_when_everyone_left() -> None:
+    asyncio.run(scenario_a_job_stops_when_everyone_left())
+
+
+async def scenario_a_job_stops_when_everyone_left() -> None:
+    jobs = SharedJobs[str]()
+    readers = [FakeClient(), FakeClient()]
+    checkpoint = asyncio.Event()
+    checks: list[bool] = []
+
+    async def work(everyone_left: EveryoneLeft) -> str:
+        await checkpoint.wait()
+        checks.append(await everyone_left())
+        readers[1].gone = True
+        checks.append(await everyone_left())
+        raise AbandonedJobError
+
+    waiting = [asyncio.create_task(jobs.run("page", reader, work)) for reader in readers]
+    await asyncio.sleep(0)
+    readers[0].gone = True
+    checkpoint.set()
+
+    results = await asyncio.gather(*waiting, return_exceptions=True)
+
+    # Someone still waited at the first checkpoint; nobody at the second.
+    assert checks == [False, True]
+    assert all(isinstance(result, AbandonedJobError) for result in results)
+
+
+def test_a_finished_job_is_not_reused() -> None:
+    asyncio.run(scenario_a_finished_job_is_not_reused())
+
+
+async def scenario_a_finished_job_is_not_reused() -> None:
+    jobs = SharedJobs[int]()
+    runs: list[int] = []
+
+    async def work(everyone_left: EveryoneLeft) -> int:
+        runs.append(len(runs) + 1)
+        return len(runs)
+
+    assert await jobs.run("page", FakeClient(), work) == 1
+    assert await jobs.run("page", FakeClient(), work) == 2
