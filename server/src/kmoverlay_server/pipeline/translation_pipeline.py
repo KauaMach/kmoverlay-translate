@@ -10,9 +10,12 @@ from kmoverlay_server.pipeline.page_pipeline import PageResult, PipelineOptions,
 from kmoverlay_server.pipeline.text_blocks import Box, TextBlock, group_lines
 from kmoverlay_server.pipeline.text_renderer import render_translations
 from kmoverlay_server.pipeline.translators import TranslationRequest, Translator, TranslatorError
+from kmoverlay_server.result_cache import MemoryResultCache
 
 PIPELINE_VERSION = "ocr-1"
 WRONG_COUNT_MESSAGE = "O tradutor devolveu um número de traduções diferente do número de balões."
+# Balloons remembered for consistency; a chapter has a few hundred.
+SEGMENT_MEMORY_SIZE = 2000
 
 
 class TranslationPipeline:
@@ -24,6 +27,7 @@ class TranslationPipeline:
     def __init__(self, reader: TextReader, translator: Translator) -> None:
         self._reader = reader
         self._translator = translator
+        self._remembered = MemoryResultCache[str](SEGMENT_MEMORY_SIZE)
 
     @property
     def translator_name(self) -> str:
@@ -78,7 +82,28 @@ class TranslationPipeline:
         )
         if len(translations) != len(segments):
             raise TranslatorError(WRONG_COUNT_MESSAGE)
-        return translations
+        return self._keep_consistent(segments, translations, options)
+
+    def _keep_consistent(
+        self, segments: list[str], translations: list[str], options: PipelineOptions
+    ) -> list[str]:
+        """Reuses the first translation of a balloon seen before.
+
+        A balloon cut between two strip requests is sent in both (as context in
+        one of them); reusing the first translation makes its two halves match.
+        Repeated lines also keep the same translation across the chapter.
+        """
+        prefix = f"{self._translator.version}|{options.source_language}|{options.target_language}|"
+        consistent = []
+        for segment, translation in zip(segments, translations, strict=True):
+            key = prefix + segment
+            remembered = self._remembered.get(key)
+            if remembered is None:
+                self._remembered.put(key, translation)
+                consistent.append(translation)
+            else:
+                consistent.append(remembered)
+        return consistent
 
 
 def _page_result(

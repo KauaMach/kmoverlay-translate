@@ -156,3 +156,37 @@ def test_the_translate_command_reports_a_missing_file(tmp_path: Path) -> None:
     )
 
     assert exit_code == cli.EXIT_CONFIGURATION_ERROR
+
+
+class VaryingTranslator(NumberingTranslator):
+    """Gives a different answer on every call, like a model with another context."""
+
+    def translate(self, segments: Sequence[str], request: TranslationRequest) -> list[str]:
+        self.calls.append(list(segments))
+        return [f"{segment} (chamada {len(self.calls)})" for segment in segments]
+
+
+def test_a_balloon_seen_before_keeps_its_first_translation() -> None:
+    # The same balloon at the edge of two strip requests must be written the same in both.
+    lines = [TextLine((10, 10, 110, 34), "HELLO", 0.99)]
+    translator = VaryingTranslator()
+    pipeline = TranslationPipeline(FixedReader(lines), translator)
+    page = Image.new("RGB", (200, 100), "white")
+
+    [first] = pipeline.translate([page], LTR)
+    [second] = pipeline.translate([page], LTR)
+
+    assert len(translator.calls) == 2
+    assert first.regions[0].translated_text == "HELLO (chamada 1)"
+    assert second.regions[0].translated_text == "HELLO (chamada 1)"
+
+
+def test_the_memory_is_per_language_pair() -> None:
+    lines = [TextLine((10, 10, 110, 34), "HELLO", 0.99)]
+    pipeline = TranslationPipeline(FixedReader(lines), VaryingTranslator())
+    page = Image.new("RGB", (200, 100), "white")
+
+    pipeline.translate([page], LTR)
+    [spanish] = pipeline.translate([page], PipelineOptions("en", "es", "ltr", render_image=False))
+
+    assert spanish.regions[0].translated_text == "HELLO (chamada 2)"
