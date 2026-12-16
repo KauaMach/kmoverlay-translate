@@ -114,10 +114,15 @@ describe('content and translation messages', () => {
   });
 
   it('validates what crosses the translation port', () => {
-    const request = { url: 'https://leitor.exemplo/1.png', sourceLanguage: 'en', targetLanguage: 'pt-BR', priority: 'visible' };
+    const request = {
+      images: [{ url: 'https://leitor.exemplo/1.png', context: false }],
+      sourceLanguage: 'en',
+      targetLanguage: 'pt-BR',
+      priority: 'visible',
+    };
     expect(isTranslateImageRequest(request)).toBe(true);
     expect(isTranslateImageRequest({ ...request, sourceLanguage: 'auto' })).toBe(false);
-    expect(isTranslateImageResult({ state: 'translated', imageDataUrl: 'data:image/webp;base64,AA' })).toBe(true);
+    expect(isTranslateImageResult({ state: 'translated', imageDataUrls: ['data:image/webp;base64,AA'] })).toBe(true);
     expect(isTranslateImageResult({ state: 'error', reason: 'x' })).toBe(true);
     expect(isTranslateImageResult({ state: 'translated' })).toBe(false);
   });

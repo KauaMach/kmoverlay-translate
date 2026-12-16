@@ -14,16 +14,35 @@ export type BackgroundRequest = { type: 'check-server' } | QueueChangedMessage;
 /** Name of the port a content script opens to translate one image; disconnecting it cancels the work. */
 export const TRANSLATE_PORT_NAME = 'translate-image';
 
-/** First (and only) message a content script sends on a translation port. */
-export interface TranslateImageRequest {
+/** Most images in one request: a few strip slices plus one context slice on each side. */
+export const MAX_IMAGES_PER_REQUEST = 5;
+
+/** One image of a translation request. */
+export interface TranslateImageEntry {
   url: string;
+  /**
+   * A neighbor slice of a webtoon strip, sent only so balloons cut at the edge
+   * are read whole. Its translation is not returned.
+   */
+  context: boolean;
+}
+
+/**
+ * First (and only) message a content script sends on a translation port: one
+ * image, or consecutive slices of a strip in reading order.
+ */
+export interface TranslateImageRequest {
+  images: TranslateImageEntry[];
   sourceLanguage: SourceLanguage;
   targetLanguage: TargetLanguage;
   priority: 'visible' | 'prefetch';
 }
 
 /** Answer of the background script on a translation port. */
-export type TranslateImageResult = { state: 'translated'; imageDataUrl: string } | { state: 'error'; reason: string };
+export type TranslateImageResult =
+  /** One translated picture per image that is not context, in the same order. */
+  | { state: 'translated'; imageDataUrls: string[] }
+  | { state: 'error'; reason: string };
 
 /** Requests handled by the content script (registered from Fase 3 on). */
 export type ContentRequest = { type: 'get-page-status' } | { type: 'toggle-original' };
@@ -53,7 +72,11 @@ export function isBackgroundRequest(message: unknown): message is BackgroundRequ
 export function isTranslateImageRequest(value: unknown): value is TranslateImageRequest {
   return (
     isRecord(value) &&
-    typeof value.url === 'string' &&
+    Array.isArray(value.images) &&
+    value.images.length > 0 &&
+    value.images.length <= MAX_IMAGES_PER_REQUEST &&
+    value.images.every(isImageEntry) &&
+    value.images.some((entry: TranslateImageEntry) => !entry.context) &&
     isSourceLanguage(value.sourceLanguage) &&
     isTargetLanguage(value.targetLanguage) &&
     (value.priority === 'visible' || value.priority === 'prefetch')
@@ -66,7 +89,9 @@ export function isTranslateImageResult(value: unknown): value is TranslateImageR
     return false;
   }
   return (
-    (value.state === 'translated' && typeof value.imageDataUrl === 'string') ||
+    (value.state === 'translated' &&
+      Array.isArray(value.imageDataUrls) &&
+      value.imageDataUrls.every((url) => typeof url === 'string')) ||
     (value.state === 'error' && typeof value.reason === 'string')
   );
 }
@@ -138,6 +163,10 @@ export function isPageStatus(value: unknown): value is PageStatus {
 
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function isImageEntry(value: unknown): value is TranslateImageEntry {
+  return isRecord(value) && typeof value.url === 'string' && typeof value.context === 'boolean';
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

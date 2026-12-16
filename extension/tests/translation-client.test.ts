@@ -11,7 +11,7 @@ import {
   TOKEN_REFUSED_REASON,
   clearPipelineVersions,
   readPipelineVersion,
-  readResultImage,
+  readResultImages,
   translateImage,
 } from '@/utils/translation-client';
 
@@ -19,7 +19,12 @@ const IMAGE_URL = 'https://leitor.exemplo/pages/1.png';
 const SERVER = 'http://127.0.0.1:8000';
 const TOKEN = 'token-de-teste-123456';
 const IMAGE_BYTES: Uint8Array<ArrayBuffer> = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
-const REQUEST: TranslateImageRequest = { url: IMAGE_URL, sourceLanguage: 'en', targetLanguage: 'pt-BR', priority: 'visible' };
+const REQUEST: TranslateImageRequest = {
+  images: [{ url: IMAGE_URL, context: false }],
+  sourceLanguage: 'en',
+  targetLanguage: 'pt-BR',
+  priority: 'visible',
+};
 const RESULT_BODY = { pipeline_version: 'demo-1', results: [{ image_sha256: 'x', image_webp_base64: 'UklGRg==', regions: [] }], timings_ms: {} };
 
 type Route = (init: RequestInit | undefined) => Response | Promise<Response>;
@@ -72,7 +77,7 @@ describe('translateImage', () => {
 
     const result = await translate(new AbortController().signal, fetchFunction);
 
-    expect(result).toEqual({ state: 'translated', imageDataUrl: 'data:image/webp;base64,UklGRg==' });
+    expect(result).toEqual({ state: 'translated', imageDataUrls: ['data:image/webp;base64,UklGRg=='] });
     const [, lookupInit] = fetchFunction.mock.calls[1] ?? [];
     expect(JSON.parse(String(lookupInit?.body))).toEqual({
       image_sha256s: [await sha256Hex(IMAGE_BYTES)],
@@ -149,12 +154,12 @@ describe('translateImage', () => {
   });
 });
 
-describe('readResultImage', () => {
+describe('readResultImages', () => {
   it('reads the first image and rejects malformed bodies', () => {
-    expect(readResultImage(RESULT_BODY)).toBe('UklGRg==');
-    expect(readResultImage({ results: [{ image_sha256: 'x', image_webp_base64: null, regions: [] }] })).toBeNull();
-    expect(readResultImage({ results: 'nope' })).toBeNull();
-    expect(readResultImage(null)).toBeNull();
+    expect(readResultImages(RESULT_BODY)).toEqual(['UklGRg==']);
+    expect(readResultImages({ results: [{ image_sha256: 'x', image_webp_base64: null, regions: [] }] })).toBeNull();
+    expect(readResultImages({ results: 'nope' })).toBeNull();
+    expect(readResultImages(null)).toBeNull();
   });
 });
 
@@ -184,7 +189,7 @@ describe('translateImage with the browser cache', () => {
 
     const result = await translate(signal, fetchFunction);
 
-    expect(result).toEqual({ state: 'translated', imageDataUrl: 'data:image/webp;base64,CACHED' });
+    expect(result).toEqual({ state: 'translated', imageDataUrls: ['data:image/webp;base64,CACHED'] });
     expect(fetchFunction.mock.calls.map(([url]) => String(url))).toEqual([IMAGE_URL, `${SERVER}/v1/health`]);
   });
 
@@ -198,7 +203,7 @@ describe('translateImage with the browser cache', () => {
 
     const result = await translate(signal, fetchFunction);
 
-    expect(result).toEqual({ state: 'translated', imageDataUrl: 'data:image/webp;base64,UklGRg==' });
+    expect(result).toEqual({ state: 'translated', imageDataUrls: ['data:image/webp;base64,UklGRg=='] });
     expect((await cache.get(await pageKey()))?.pipelineVersion).toBe('demo-1');
   });
 
@@ -213,7 +218,7 @@ describe('translateImage with the browser cache', () => {
 
     await expect(translate(signal, fetchFunction)).resolves.toEqual({
       state: 'translated',
-      imageDataUrl: 'data:image/webp;base64,CACHED',
+      imageDataUrls: ['data:image/webp;base64,CACHED'],
     });
   });
 
@@ -237,5 +242,69 @@ describe('translateImage with the browser cache', () => {
   it('reads the pipeline version of a body', () => {
     expect(readPipelineVersion(RESULT_BODY)).toBe('demo-1');
     expect(readPipelineVersion({})).toBeNull();
+  });
+});
+
+describe('translateImage with strip slices', () => {
+  const slice = (name: string) => `https://leitor.exemplo/strip/${name}.png`;
+  const bytes = {
+    above: new Uint8Array([1, 1, 1]),
+    first: new Uint8Array([2, 2, 2]),
+    second: new Uint8Array([3, 3, 3]),
+  } satisfies Record<string, Uint8Array<ArrayBuffer>>;
+  const STRIP_REQUEST: TranslateImageRequest = {
+    images: [
+      { url: slice('above'), context: true },
+      { url: slice('first'), context: false },
+      { url: slice('second'), context: false },
+    ],
+    sourceLanguage: 'en',
+    targetLanguage: 'pt-BR',
+    priority: 'visible',
+  };
+  const STRIP_BODY = {
+    pipeline_version: 'demo-1',
+    results: ['ABOVE', 'FIRST', 'SECOND'].map((image) => ({ image_sha256: 'x', image_webp_base64: image, regions: [] })),
+    timings_ms: {},
+  };
+
+  it('sends the context slice too, as a strip, and returns only the wanted slices', async () => {
+    const fetchFunction = routes({
+      [slice('above')]: () => new Response(bytes.above),
+      [slice('first')]: () => new Response(bytes.first),
+      [slice('second')]: () => new Response(bytes.second),
+      [`${SERVER}/v1/lookup`]: () => json({}, 404),
+      [`${SERVER}/v1/translate`]: () => json(STRIP_BODY),
+    });
+
+    const result = await translateImage(STRIP_REQUEST, new AbortController().signal, fetchFunction, cache);
+
+    expect(result).toEqual({
+      state: 'translated',
+      imageDataUrls: ['data:image/webp;base64,FIRST', 'data:image/webp;base64,SECOND'],
+    });
+    const [, lookupInit] = fetchFunction.mock.calls[3] ?? [];
+    expect(JSON.parse(String(lookupInit?.body)).image_sha256s).toHaveLength(3);
+    const [, translateInit] = fetchFunction.mock.calls[4] ?? [];
+    const form = translateInit?.body as FormData;
+    expect(form.getAll('images')).toHaveLength(3);
+    expect(JSON.parse(String(form.get('options'))).reading_direction).toBe('strip');
+    const keyOf = async (name: keyof typeof bytes) => imageCacheKey(await sha256Hex(bytes[name]), 'en', 'pt-BR');
+    expect((await cache.get(await keyOf('first')))?.imageDataUrl).toBe('data:image/webp;base64,FIRST');
+    expect(await cache.get(await keyOf('above'))).toBeNull();
+  });
+
+  it('fails when the server does not return every wanted slice', async () => {
+    const fetchFunction = routes({
+      [slice('above')]: () => new Response(bytes.above),
+      [slice('first')]: () => new Response(bytes.first),
+      [slice('second')]: () => new Response(bytes.second),
+      [`${SERVER}/v1/lookup`]: () => json({ ...STRIP_BODY, results: STRIP_BODY.results.slice(0, 2) }),
+    });
+
+    await expect(translateImage(STRIP_REQUEST, new AbortController().signal, fetchFunction, cache)).resolves.toEqual({
+      state: 'error',
+      reason: NO_IMAGE_RESULT_REASON,
+    });
   });
 });

@@ -1,15 +1,17 @@
 import type { ImageOverlayState } from '@/components/image-overlay';
-import type { PageStatus } from '@/utils/messages';
+import type { PageStatus, TranslateImageEntry, TranslateImageResult } from '@/utils/messages';
 import { getSite, type Settings } from '@/utils/settings';
 import type { SourceLanguage, TargetLanguage } from '@/utils/languages';
 import { isLargeEnough, translatableImageUrl } from './image-candidates';
 import { createImageLayer, type ImageLayer } from './image-layer';
 import type { ProximityCallback, ProximityChange, ProximityObserver } from './proximity-observer';
+import { continuesStrip, STRIP_BATCH_SIZE } from './strip-neighbors';
 import { TranslationQueue } from './translation-queue';
 import type { TranslationHandle, TranslationStarter } from './translation-port';
 
-/** Images sent to the background at the same time; the server works on one at a time anyway. */
+/** Requests sent to the background at the same time; the server works on one at a time anyway. */
 export const MAX_TRANSLATIONS_IN_FLIGHT = 2;
+export const MISSING_IMAGE_REASON = 'A resposta não trouxe a imagem traduzida.';
 
 /** Browser features the translator uses, replaceable in tests. */
 export interface PageTranslatorDependencies {
@@ -40,8 +42,15 @@ interface TrackedImage {
   translatedImage: string | null;
   /** Why the last translation failed, shown as the tooltip of the error pill. */
   errorReason: string | null;
-  request: TranslationHandle | null;
+  request: PendingRequest | null;
   removeListeners(): void;
+}
+
+/** A request in flight. The slices of a strip batch wait for it together. */
+interface PendingRequest {
+  handle: TranslationHandle | null;
+  members: TrackedImage[];
+  cancelled: boolean;
 }
 
 interface Languages {
@@ -60,6 +69,8 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
   let resizes: ResizeObserver | null = null;
   let placementFrame: number | null = null;
   let reportedPending = 0;
+  const inFlight = new Set<PendingRequest>();
+  let pumpScheduled = false;
 
   const schedulePlacement = (): void => {
     if (placementFrame === null) {
@@ -105,16 +116,6 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
     }
   }
 
-  function inFlight(): number {
-    let count = 0;
-    for (const item of tracked.values()) {
-      if (item.status === 'translating') {
-        count += 1;
-      }
-    }
-    return count;
-  }
-
   function enqueue(item: TrackedImage): void {
     item.status = 'queued';
     const pageOrder = item.element.getBoundingClientRect().top + window.scrollY;
@@ -122,42 +123,137 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
   }
 
   function pump(): void {
-    while (languages !== null && inFlight() < MAX_TRANSLATIONS_IN_FLIGHT) {
+    while (languages !== null && inFlight.size < MAX_TRANSLATIONS_IN_FLIGHT) {
       const next = queue.takeNext();
       const item = next === undefined ? undefined : tracked.get(next);
       if (item === undefined) {
         break;
       }
-      start(item, languages);
+      start(collectStripBatch(item), languages);
     }
     render();
   }
 
-  function start(item: TrackedImage, current: Languages): void {
-    item.status = 'translating';
-    item.request = dependencies.startTranslation(
+  /**
+   * Runs the queue once the current batch of proximity changes is processed:
+   * the browser reports all the slices entering the prefetch area together,
+   * and they must all be queued before a strip batch is formed.
+   */
+  function schedulePump(): void {
+    if (pumpScheduled) {
+      return;
+    }
+    pumpScheduled = true;
+    queueMicrotask(() => {
+      pumpScheduled = false;
+      pump();
+    });
+  }
+
+  /** The slice touching `item` above or below it in a strip, if any. */
+  function stripNeighbor(item: TrackedImage, side: 'above' | 'below'): TrackedImage | undefined {
+    const box = item.element.getBoundingClientRect();
+    for (const other of tracked.values()) {
+      if (other === item) {
+        continue;
+      }
+      const otherBox = other.element.getBoundingClientRect();
+      if (side === 'below' ? continuesStrip(box, otherBox) : continuesStrip(otherBox, box)) {
+        return other;
+      }
+    }
+    return undefined;
+  }
+
+  /** `first` and the queued strip slices that follow it, so balloons between them are read whole. */
+  function collectStripBatch(first: TrackedImage): TrackedImage[] {
+    const batch = [first];
+    let last = first;
+    while (batch.length < STRIP_BATCH_SIZE) {
+      const below = stripNeighbor(last, 'below');
+      if (below === undefined || below.status !== 'queued') {
+        break;
+      }
+      queue.remove(below.element);
+      batch.push(below);
+      last = below;
+    }
+    return batch;
+  }
+
+  function start(batch: TrackedImage[], current: Languages): void {
+    const first = batch[0];
+    const last = batch.at(-1);
+    if (first === undefined || last === undefined) {
+      return;
+    }
+    const above = stripNeighbor(first, 'above');
+    const below = stripNeighbor(last, 'below');
+    // The neighbors go as context: a balloon cut at the edge of the batch is read whole.
+    const images: TranslateImageEntry[] = [
+      ...(above === undefined ? [] : [{ url: above.url, context: true }]),
+      ...batch.map((member) => ({ url: member.url, context: false })),
+      ...(below === undefined ? [] : [{ url: below.url, context: true }]),
+    ];
+    const pending: PendingRequest = { handle: null, members: batch, cancelled: false };
+    inFlight.add(pending);
+    for (const member of batch) {
+      member.status = 'translating';
+      member.request = pending;
+    }
+    pending.handle = dependencies.startTranslation(
       {
-        url: item.url,
+        images,
         sourceLanguage: current.source,
         targetLanguage: current.target,
-        priority: item.visible ? 'visible' : 'prefetch',
+        priority: batch.some((member) => member.visible) ? 'visible' : 'prefetch',
       },
-      (result) => {
-        // The image may have been removed, or the languages changed, while it was translated.
-        if (tracked.get(item.element) !== item || item.request === null) {
-          return;
-        }
-        item.request = null;
-        if (result.state === 'translated') {
-          item.status = 'translated';
-          item.translatedImage = result.imageDataUrl;
-        } else {
-          item.status = 'error';
-          item.errorReason = result.reason;
-        }
-        pump();
-      },
+      (result) => finish(pending, result),
     );
+  }
+
+  function finish(pending: PendingRequest, result: TranslateImageResult): void {
+    if (pending.cancelled) {
+      return;
+    }
+    inFlight.delete(pending);
+    pending.members.forEach((member, index) => {
+      // A slice removed (or reused for another page) while it was translated is left alone.
+      if (tracked.get(member.element) !== member || member.request !== pending) {
+        return;
+      }
+      member.request = null;
+      const image = result.state === 'translated' ? result.imageDataUrls[index] : undefined;
+      if (image !== undefined) {
+        member.status = 'translated';
+        member.translatedImage = image;
+      } else {
+        member.status = 'error';
+        member.errorReason = result.state === 'error' ? result.reason : MISSING_IMAGE_REASON;
+      }
+    });
+    pump();
+  }
+
+  /** Stops the request of `item`; the other slices of the same request wait for a new one. */
+  function cancelRequest(item: TrackedImage): void {
+    const pending = item.request;
+    if (pending === null) {
+      return;
+    }
+    pending.cancelled = true;
+    pending.handle?.cancel();
+    inFlight.delete(pending);
+    for (const member of pending.members) {
+      member.request = null;
+      if (member !== item && tracked.get(member.element) === member && member.status === 'translating') {
+        if (member.near) {
+          enqueue(member);
+        } else {
+          member.status = 'waiting';
+        }
+      }
+    }
   }
 
   function retry(element: HTMLImageElement): void {
@@ -193,7 +289,8 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
         item.status = 'waiting';
       }
     }
-    pump();
+    render();
+    schedulePump();
   }
 
   function track(element: HTMLImageElement, url: string): void {
@@ -226,8 +323,7 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
   }
 
   function untrack(item: TrackedImage): void {
-    item.request?.cancel();
-    item.request = null;
+    cancelRequest(item);
     item.removeListeners();
     item.layer.destroy();
     proximity?.unobserve(item.element);
@@ -332,8 +428,12 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
   function restartTranslations(current: Languages): void {
     languages = current;
     queue.clear();
+    for (const pending of inFlight) {
+      pending.cancelled = true;
+      pending.handle?.cancel();
+    }
+    inFlight.clear();
     for (const item of tracked.values()) {
-      item.request?.cancel();
       item.request = null;
       item.translatedImage = null;
       item.status = 'waiting';

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { MIN_IMAGE_SIDE_PX, isLargeEnough, translatableImageUrl } from '@/entrypoints/content/image-candidates';
+import { STRIP_MAX_GAP_PX, continuesStrip } from '@/entrypoints/content/strip-neighbors';
 import { TranslationQueue } from '@/entrypoints/content/translation-queue';
 import {
   CONNECTION_LOST_REASON,
@@ -10,7 +11,7 @@ import {
 import type { TranslateImageRequest } from '@/utils/messages';
 
 const REQUEST: TranslateImageRequest = {
-  url: 'https://leitor.exemplo/p1.png',
+  images: [{ url: 'https://leitor.exemplo/p1.png', context: false }],
   sourceLanguage: 'en',
   targetLanguage: 'pt-BR',
   priority: 'visible',
@@ -107,12 +108,12 @@ describe('startTranslation', () => {
     const onResult = vi.fn();
 
     startTranslation(REQUEST, onResult);
-    port.answer({ state: 'translated', imageDataUrl: 'data:image/webp;base64,AA' });
+    port.answer({ state: 'translated', imageDataUrls: ['data:image/webp;base64,AA'] });
     port.close();
 
     expect(port.postMessage).toHaveBeenCalledWith(REQUEST);
     expect(onResult).toHaveBeenCalledOnce();
-    expect(onResult).toHaveBeenCalledWith({ state: 'translated', imageDataUrl: 'data:image/webp;base64,AA' });
+    expect(onResult).toHaveBeenCalledWith({ state: 'translated', imageDataUrls: ['data:image/webp;base64,AA'] });
   });
 
   it('reports a lost connection and an invalid answer as errors', () => {
@@ -135,9 +136,27 @@ describe('startTranslation', () => {
 
     const handle = startTranslation(REQUEST, onResult);
     handle.cancel();
-    port.answer({ state: 'translated', imageDataUrl: 'x' });
+    port.answer({ state: 'translated', imageDataUrls: ['x'] });
 
     expect(port.disconnect).toHaveBeenCalledOnce();
     expect(onResult).not.toHaveBeenCalled();
+  });
+});
+
+describe('continuesStrip', () => {
+  const slice = (top: number, left = 100, width = 720) => ({ left, top, bottom: top + 1000, width });
+
+  it('joins slices that touch in the same column', () => {
+    expect(continuesStrip(slice(0), slice(1000))).toBe(true);
+    expect(continuesStrip(slice(0), slice(1000 + STRIP_MAX_GAP_PX))).toBe(true);
+    expect(continuesStrip(slice(0), slice(999))).toBe(true);
+  });
+
+  it('keeps apart pages with a gap, another column or another width', () => {
+    expect(continuesStrip(slice(0), slice(1000 + STRIP_MAX_GAP_PX + 1))).toBe(false);
+    expect(continuesStrip(slice(0), slice(1000, 400))).toBe(false);
+    expect(continuesStrip(slice(0), slice(1000, 100, 600))).toBe(false);
+    expect(continuesStrip(slice(1000), slice(0))).toBe(false);
+    expect(continuesStrip({ left: 0, top: 0, bottom: 0, width: 0 }, slice(0))).toBe(false);
   });
 });
