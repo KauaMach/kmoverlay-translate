@@ -12,6 +12,7 @@ import {
 import { clearRefererRules } from '@/utils/referer-rules';
 import { checkConfiguredServer, type ServerStatus } from '@/utils/server-status';
 import { getSite, setSiteEnabled, siteHostFromUrl, updateSettings, watchSettings } from '@/utils/settings';
+import { translateTexts } from '@/utils/text-client';
 import { translateImage } from '@/utils/translation-client';
 
 /** Keyboard command that switches the page between the original and the translation. */
@@ -34,6 +35,13 @@ export default defineBackground(() => {
     if (message.type === 'queue-changed') {
       updateQueueBadge(sender.tab?.id, message.pending).catch(reportFailure('update the badge'));
       return undefined;
+    }
+    if (message.type === 'translate-text') {
+      translateTexts(message).then(sendResponse, (error: unknown) => {
+        console.error('KMOverlay: page text translation failed.', error);
+        sendResponse({ state: 'error', reason: describeError(error) });
+      });
+      return true;
     }
     checkConfiguredServer().then(sendResponse, (error: unknown) => {
       const failure: ServerStatus = { state: 'error', reason: describeError(error) };

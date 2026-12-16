@@ -6,6 +6,9 @@ import {
   isBackgroundRequest,
   isContentRequest,
   isKeepAliveMessage,
+  isTranslateTextRequest,
+  MAX_TEXTS_PER_REQUEST,
+  requestTextTranslation,
   isTranslateImageRequest,
   isTranslateImageResult,
   isTranslatedImage,
@@ -35,10 +38,47 @@ describe('message guards', () => {
     expect(isPageStatus({ translatedImages: 1 })).toBe(false);
   });
 
+  it('accepts page texts to translate within the server limits', () => {
+    const request = {
+      type: 'translate-text',
+      texts: ['Hello <0>world</0>'],
+      sourceLanguage: 'auto',
+      targetLanguage: 'pt-BR',
+      priority: 'visible',
+    };
+    expect(isBackgroundRequest(request)).toBe(true);
+    expect(isTranslateTextRequest({ ...request, sourceLanguage: 'zh-TW' })).toBe(true);
+    expect(isTranslateTextRequest({ ...request, sourceLanguage: 'Japanese' })).toBe(false);
+    expect(isTranslateTextRequest({ ...request, texts: [] })).toBe(false);
+    expect(isTranslateTextRequest({ ...request, texts: Array.from({ length: MAX_TEXTS_PER_REQUEST + 1 }, () => 'a') })).toBe(false);
+    expect(isTranslateTextRequest({ ...request, texts: [''] })).toBe(false);
+  });
+
   it('tells keep-alive messages apart from requests', () => {
     expect(isKeepAliveMessage(KEEP_ALIVE_MESSAGE)).toBe(true);
     expect(isKeepAliveMessage({ type: 'check-server' })).toBe(false);
     expect(isKeepAliveMessage('keep-alive')).toBe(false);
+  });
+});
+
+describe('requestTextTranslation', () => {
+  const request = {
+    type: 'translate-text' as const,
+    texts: ['One', 'Two'],
+    sourceLanguage: 'en',
+    targetLanguage: 'pt-BR' as const,
+    priority: 'visible' as const,
+  };
+
+  it('returns the answer of the background, and an error when it is incomplete', async () => {
+    const sendMessage = vi.spyOn(fakeBrowser.runtime, 'sendMessage');
+    // The fake browser types this method with its callback overload, which returns void.
+    sendMessage.mockResolvedValueOnce({ state: 'translated', translations: ['Um', 'Dois'] } as never);
+    sendMessage.mockResolvedValueOnce({ state: 'translated', translations: ['Um'] } as never);
+
+    await expect(requestTextTranslation(request)).resolves.toEqual({ state: 'translated', translations: ['Um', 'Dois'] });
+    await expect(requestTextTranslation(request)).resolves.toMatchObject({ state: 'error' });
+    expect(sendMessage).toHaveBeenCalledWith(request);
   });
 });
 

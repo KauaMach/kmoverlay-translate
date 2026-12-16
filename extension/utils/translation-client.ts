@@ -167,9 +167,11 @@ export function readPipelineVersion(body: unknown): string | null {
   return isRecord(body) && typeof body.pipeline_version === 'string' ? body.pipeline_version : null;
 }
 
-type ServerCall = { state: 'ok'; body: unknown } | { state: 'not-found' } | { state: 'error'; reason: string };
+/** Outcome of a call to the server; `not-found` only comes from `/v1/lookup`. */
+export type ServerCall = { state: 'ok'; body: unknown } | { state: 'not-found' } | { state: 'error'; reason: string };
 
-async function canReachServer(serverUrl: string): Promise<boolean> {
+/** A local server needs no permission; one on the network needs its host permission. */
+export async function canReachServer(serverUrl: string): Promise<boolean> {
   if (isLocalServer(serverUrl)) {
     return true;
   }
@@ -197,7 +199,8 @@ async function downloadImage(url: string, signal: AbortSignal, fetchFunction: ty
   };
 }
 
-async function callServer(
+/** Calls the server with the token; network, token and HTTP failures become an `error` with a reason for the reader. */
+export async function callServer(
   settings: Settings,
   path: string,
   init: RequestInit,

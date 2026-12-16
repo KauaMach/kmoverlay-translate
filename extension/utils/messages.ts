@@ -9,7 +9,27 @@ export interface QueueChangedMessage {
 }
 
 /** Requests handled by the background script. */
-export type BackgroundRequest = { type: 'check-server' } | QueueChangedMessage;
+export type BackgroundRequest = { type: 'check-server' } | QueueChangedMessage | TranslateTextRequest;
+
+/** Most texts in one request to `/v1/translate-text` (the server limit). */
+export const MAX_TEXTS_PER_REQUEST = 64;
+/** A language code such as "fr" or "zh-TW", or "auto" (the server accepts the same). */
+const TEXT_LANGUAGE_PATTERN = /^(auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})*)$/;
+export const INVALID_TEXT_ANSWER_REASON = 'Resposta inválida da extensão.';
+
+/** Sentences of a page that a content script asks the background to translate. */
+export interface TranslateTextRequest {
+  type: 'translate-text';
+  /** Sentences in page order, with numbered markers for links and formatting (`<0>…</0>`, `<1/>`). */
+  texts: string[];
+  /** Detected language of every text, or `auto` when it is not known. */
+  sourceLanguage: string;
+  targetLanguage: TargetLanguage;
+  priority: 'visible' | 'prefetch';
+}
+
+/** Answer to a {@link TranslateTextRequest}: one translation per text, markers kept. */
+export type TranslateTextResult = { state: 'translated'; translations: string[] } | { state: 'error'; reason: string };
 
 /** Name of the port a content script opens to translate one image; disconnecting it cancels the work. */
 export const TRANSLATE_PORT_NAME = 'translate-image';
@@ -101,7 +121,47 @@ export function isBackgroundRequest(message: unknown): message is BackgroundRequ
   if (!isRecord(message)) {
     return false;
   }
-  return message.type === 'check-server' || (message.type === 'queue-changed' && isCount(message.pending));
+  return (
+    message.type === 'check-server' ||
+    (message.type === 'queue-changed' && isCount(message.pending)) ||
+    isTranslateTextRequest(message)
+  );
+}
+
+/** Type guard for the page texts a content script sends to translate. */
+export function isTranslateTextRequest(value: unknown): value is TranslateTextRequest {
+  return (
+    isRecord(value) &&
+    value.type === 'translate-text' &&
+    Array.isArray(value.texts) &&
+    value.texts.length > 0 &&
+    value.texts.length <= MAX_TEXTS_PER_REQUEST &&
+    value.texts.every((text) => typeof text === 'string' && text.length > 0) &&
+    typeof value.sourceLanguage === 'string' &&
+    TEXT_LANGUAGE_PATTERN.test(value.sourceLanguage) &&
+    isTargetLanguage(value.targetLanguage) &&
+    (value.priority === 'visible' || value.priority === 'prefetch')
+  );
+}
+
+/** Type guard for the answer of the background to a {@link TranslateTextRequest}. */
+export function isTranslateTextResult(value: unknown): value is TranslateTextResult {
+  return (
+    isRecord(value) &&
+    ((value.state === 'translated' &&
+      Array.isArray(value.translations) &&
+      value.translations.every((translation) => typeof translation === 'string')) ||
+      (value.state === 'error' && typeof value.reason === 'string'))
+  );
+}
+
+/** Asks the background to translate page texts: only the background talks to the server. */
+export async function requestTextTranslation(request: TranslateTextRequest): Promise<TranslateTextResult> {
+  const response: unknown = await browser.runtime.sendMessage(request);
+  const complete =
+    isTranslateTextResult(response) &&
+    (response.state === 'error' || response.translations.length === request.texts.length);
+  return complete ? response : { state: 'error', reason: INVALID_TEXT_ANSWER_REASON };
 }
 
 /** True for the keep-alive messages of a translation port. */
