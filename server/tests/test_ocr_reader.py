@@ -7,6 +7,8 @@ from PIL import Image
 
 from kmoverlay_server.demo.demo_pages import DIALOGUES, demo_page_png
 from kmoverlay_server.pipeline.ocr_readers.rapidocr_reader import (
+    ENGINE_PARAMS,
+    STRIP_ENGINE_PARAMS,
     TILE_HEIGHT,
     TILE_OVERLAP,
     RapidOcrReader,
@@ -90,12 +92,26 @@ def test_symbols_low_scores_and_huge_letters_are_dropped() -> None:
 def test_the_engine_is_created_once() -> None:
     created = []
 
-    def factory():
-        created.append(True)
+    def factory(params):
+        created.append(params)
         return lambda _image: SimpleNamespace(boxes=None, txts=None, scores=None)
 
     reader = RapidOcrReader(engine_factory=factory)
     reader.read(Image.fromarray(np.zeros((50, 50, 3), dtype=np.uint8)))
     reader.read(Image.fromarray(np.zeros((50, 50, 3), dtype=np.uint8)))
 
-    assert created == [True]
+    assert created == [ENGINE_PARAMS]
+
+
+def test_tall_strips_use_the_faster_text_detection() -> None:
+    created = []
+
+    def factory(params):
+        created.append(params)
+        return lambda _image: SimpleNamespace(boxes=None, txts=None, scores=None)
+
+    reader = RapidOcrReader(engine_factory=factory)
+    reader.read(Image.new("RGB", (100, TILE_HEIGHT + 1)))
+
+    assert created == [STRIP_ENGINE_PARAMS]
+    assert STRIP_ENGINE_PARAMS["Det.limit_type"] == "max"

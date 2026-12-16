@@ -125,15 +125,16 @@ def test_the_translation_pipeline_loads_the_ocr_and_the_translator() -> None:
 def test_the_ocr_reader_loads_its_engine_once() -> None:
     created: list[bool] = []
 
-    def factory():
-        created.append(True)
+    def factory(params):
+        created.append(params)
         return lambda _image: None
 
     reader = RapidOcrReader(engine_factory=factory)
     reader.warm_up()
     reader.warm_up()
 
-    assert created == [True]
+    # One engine for pages and one for tall strips, each created once.
+    assert len(created) == 2
 
 
 def test_the_keep_alive_of_the_model_can_be_configured() -> None:
