@@ -24,6 +24,8 @@ export interface PopupViewModelInput {
   lastConnectedAt: number | null;
   /** What the content script reported, or `null` when there is none. */
   pageStatus: PageStatus | null;
+  /** True when the extension may download images from every site (CDNs included). */
+  imageAccess: boolean;
   /** Current time in milliseconds. */
   now: number;
 }
@@ -71,6 +73,13 @@ export interface PageView {
   toggleLabel: string;
 }
 
+/** Card asking for the access the images need, while it is missing. */
+export interface AccessNoticeView {
+  title: string;
+  message: string;
+  buttonLabel: string;
+}
+
 /** Card that explains why the server cannot be used. */
 export interface ProblemView {
   title: string;
@@ -90,6 +99,7 @@ interface PopupViewModelBase {
 /** Layout of Popup.dc.html: the server answers (or is still being checked). */
 export interface ConnectedViewModel extends PopupViewModelBase {
   layout: 'connected';
+  accessNotice: AccessNoticeView | null;
   languages: LanguagesView;
   page: PageView | null;
 }
@@ -116,6 +126,12 @@ export const SHOW_ORIGINAL_LABEL = 'Mostrar original';
 export const SHOW_TRANSLATION_LABEL = 'Mostrar tradução';
 export const START_SERVER_COMMAND = 'uv run kmoverlay serve';
 export const NEVER_CONNECTED_FOOTER = 'Nunca conectado';
+export const IMAGE_ACCESS_NOTICE: AccessNoticeView = {
+  title: 'Falta acesso às imagens',
+  message:
+    'Os leitores costumam guardar as imagens em outros domínios. Permita o acesso a todos os sites para a extensão conseguir baixá-las.',
+  buttonLabel: 'Permitir acesso',
+};
 const LAST_CONNECTION_PREFIX = 'Última conexão';
 const LOCAL_SERVER_LABEL = 'Servidor local';
 const NETWORK_SERVER_LABEL = 'Servidor na rede';
@@ -143,6 +159,7 @@ export function buildPopupViewModel(input: PopupViewModelInput): PopupViewModel 
     layout: 'connected',
     connection: buildConnectionView(input.serverStatus),
     site,
+    accessNotice: needsImageAccess(site, input.imageAccess) ? IMAGE_ACCESS_NOTICE : null,
     languages: buildLanguagesView(input.settings, host, site),
     page: host === null || input.pageStatus === null ? null : buildPageView(input.pageStatus),
     footer: buildServerFooter(server, input.serverStatus),
@@ -243,6 +260,11 @@ function buildSiteView(settings: Settings, host: string | null): SiteView {
     text: preferences.text,
     contentTogglesDisabled: !enabled,
   };
+}
+
+/** Page text is read from the page itself; only the images are downloaded. */
+function needsImageAccess(site: SiteView, imageAccess: boolean): boolean {
+  return site.kind === 'site' && site.enabled && site.images && !imageAccess;
 }
 
 function buildLanguagesView(settings: Settings, host: string | null, site: SiteView): LanguagesView {

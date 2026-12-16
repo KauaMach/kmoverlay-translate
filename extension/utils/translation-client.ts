@@ -137,12 +137,12 @@ async function downloadImage(url: string, signal: AbortSignal, fetchFunction: ty
     response = await fetchFunction(url, { credentials: 'include', signal });
   } catch (error) {
     if (isNetworkError(error)) {
-      return { state: 'error', reason: 'Não foi possível baixar a imagem.' };
+      return { state: 'error', reason: await downloadFailureReason(url) };
     }
     throw error;
   }
   if (!response.ok) {
-    return { state: 'error', reason: `Não foi possível baixar a imagem (HTTP ${response.status}).` };
+    return { state: 'error', reason: `${imageSource(url)} recusou a imagem (HTTP ${response.status}).` };
   }
   return {
     state: 'downloaded',
@@ -182,6 +182,25 @@ async function callServer(
     return { state: 'error', reason: readErrorMessage(body) ?? `O servidor respondeu com erro (HTTP ${response.status}).` };
   }
   return { state: 'ok', body };
+}
+
+/**
+ * Why a download failed. Without access to the image host, the browser blocks
+ * the request (CORS) exactly like a network failure, so the permission is checked.
+ */
+async function downloadFailureReason(url: string): Promise<string> {
+  const { protocol, hostname } = new URL(url);
+  const web = protocol === 'http:' || protocol === 'https:';
+  if (web && !(await browser.permissions.contains({ origins: [`${protocol}//${hostname}/*`] }))) {
+    return `Sem acesso a ${hostname}; permita o acesso a todos os sites no popup.`;
+  }
+  return `Não foi possível baixar a imagem de ${imageSource(url)}.`;
+}
+
+/** The host an image comes from, as the reader would recognize it. */
+function imageSource(url: string): string {
+  const { hostname } = new URL(url);
+  return hostname === '' ? 'a página' : hostname;
 }
 
 /** Positions of the images whose translation is wanted (not the context slices). */

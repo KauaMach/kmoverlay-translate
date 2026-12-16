@@ -4,6 +4,7 @@ import { h } from '@/utils/dom';
 import { createIcon, createSpinner } from '@/utils/icons';
 import {
   CHECKING_LABEL,
+  type AccessNoticeView,
   type ConnectedViewModel,
   type LanguageSelectView,
   type PageView,
@@ -23,6 +24,7 @@ export interface PopupHandlers {
   onSourceLanguageChange(value: string): void;
   onTargetLanguageChange(value: string): void;
   onToggleOriginal(): void;
+  onGrantImageAccess(): void;
 }
 
 /** Popup on screen. The header, live region and footer persist across renders. */
@@ -43,10 +45,12 @@ export const CONTROL_IDS = {
   toggleOriginal: 'toggle-original-button',
   retry: 'retry-button',
   openOptions: 'open-options-button',
+  grantImageAccess: 'grant-image-access-button',
 } as const;
 
 const TOGGLE_ORIGINAL_SHORTCUT = 'Alt+T';
 const CHAPTER_TITLE_ID = 'chapter-title';
+const ACCESS_TITLE_ID = 'access-title';
 const HEADER_ICON_SIZE = 20;
 const LANGUAGE_ARROW_SIZE = 18;
 const PROBLEM_ICON_SIZE = 20;
@@ -98,6 +102,7 @@ export function createPopupView(root: HTMLElement, handlers: PopupHandlers): Pop
 function renderConnected(model: ConnectedViewModel, handlers: PopupHandlers): HTMLElement[] {
   const sections = [
     renderSite(model.site, handlers),
+    ...(model.accessNotice === null ? [] : [renderAccessNotice(model.accessNotice, handlers)]),
     h('section', { class: 'popup__section popup__languages', 'aria-label': 'Idiomas' }, [
       renderLanguageField('De', CONTROL_IDS.sourceLanguage, model.languages.source, handlers.onSourceLanguageChange),
       h('span', { class: 'popup__languages-arrow' }, [createIcon('arrowRight', { size: LANGUAGE_ARROW_SIZE })]),
@@ -128,6 +133,23 @@ function renderSite(site: SiteView, handlers: PopupHandlers): HTMLElement {
       renderOptionRow('Imagens (balões)', 'Traduzir imagens', CONTROL_IDS.imagesSwitch, site.images, site, handlers.onImagesChange),
       renderOptionRow('Texto da página', 'Traduzir texto da página', CONTROL_IDS.textSwitch, site.text, site, handlers.onTextChange),
     ]),
+  ]);
+}
+
+function renderAccessNotice(notice: AccessNoticeView, handlers: PopupHandlers): HTMLElement {
+  return h('section', { class: 'popup__section popup__notice', 'aria-labelledby': ACCESS_TITLE_ID }, [
+    h('h2', { class: 'popup__notice-title', id: ACCESS_TITLE_ID }, [notice.title]),
+    h('p', { class: 'popup__notice-message' }, [notice.message]),
+    h(
+      'button',
+      {
+        type: 'button',
+        id: CONTROL_IDS.grantImageAccess,
+        class: 'button button--primary popup__notice-button',
+        onClick: () => handlers.onGrantImageAccess(),
+      },
+      [notice.buttonLabel],
+    ),
   ]);
 }
 

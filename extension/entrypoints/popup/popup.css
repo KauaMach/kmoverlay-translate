@@ -52,6 +52,29 @@
   border-bottom: 1px solid var(--color-border-subtle);
 }
 
+.popup__notice {
+  gap: 8px;
+  background: var(--color-surface);
+  box-shadow: inset 3px 0 0 var(--color-info-border);
+}
+
+.popup__notice-title {
+  color: var(--color-info-text);
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.popup__notice-message {
+  color: var(--color-text-soft);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.popup__notice-button {
+  align-self: flex-start;
+}
+
 .popup__dimmed {
   opacity: var(--popup-dimmed-opacity);
 }

@@ -31,8 +31,9 @@ beforeEach(async () => {
   // the active tab of the current (focused) window.
   const focusedWindow = await fakeBrowser.windows.create({ focused: true });
   await fakeBrowser.tabs.create({ url: READER_URL, active: true, windowId: focusedWindow?.id });
-  // Turning a site on asks for its host permission; the fake browser does not implement it.
+  // Turning a site on asks for access to all sites; the fake browser does not implement it.
   grantSitePermission(true);
+  vi.spyOn(fakeBrowser.permissions, 'contains').mockResolvedValue(true as never);
 });
 
 function grantSitePermission(granted: boolean): ReturnType<typeof vi.spyOn> {
@@ -183,7 +184,7 @@ describe('startPopup: site settings', () => {
     expect(control(CONTROL_IDS.imagesSwitch).hasAttribute('disabled')).toBe(false);
     expect(control<HTMLSelectElement>(CONTROL_IDS.sourceLanguage).disabled).toBe(false);
     expect(root.querySelector('.popup__site-options')?.classList.contains('popup__dimmed')).toBe(false);
-    expect(fakeBrowser.permissions.request).toHaveBeenCalledWith({ origins: ['https://leitor.exemplo/*'] });
+    expect(fakeBrowser.permissions.request).toHaveBeenCalledWith({ origins: ['http://*/*', 'https://*/*'] });
     expect(root.querySelector<HTMLElement>('[role="alert"]')?.hidden).not.toBe(false);
   });
 
@@ -200,6 +201,19 @@ describe('startPopup: site settings', () => {
     );
     await vi.waitFor(async () => expect((await loadSettings()).sites[READER_HOST]?.enabled).toBe(false));
     expect(root.querySelector('.popup__site-subtitle')?.textContent).toBe('Desligado neste site');
+  });
+
+  it('asks for the access the images need when an enabled site lacks it', async () => {
+    await saveSettings(setSiteEnabled(createDefaultSettings(), READER_HOST, true));
+    vi.spyOn(fakeBrowser.permissions, 'contains').mockResolvedValue(false as never);
+    withoutContentScript();
+    answerServerChecks(ONLINE);
+    await startPopup(root);
+
+    control(CONTROL_IDS.grantImageAccess).click();
+
+    expect(fakeBrowser.permissions.request).toHaveBeenCalledWith({ origins: ['http://*/*', 'https://*/*'] });
+    await vi.waitFor(() => expect(root.querySelector(`#${CONTROL_IDS.grantImageAccess}`)).toBeNull());
   });
 
   it('keeps keyboard focus on the switch after the popup renders again', async () => {

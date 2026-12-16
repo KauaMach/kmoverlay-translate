@@ -49,7 +49,10 @@ export default defineBackground(() => {
 
   // The content script follows the sites turned on (popup, shortcut, options) and the granted permissions.
   watchSettings(() => refreshContentScripts(true));
-  browser.permissions.onAdded.addListener(() => refreshContentScripts(true));
+  browser.permissions.onAdded.addListener(() => {
+    refreshContentScripts(true);
+    retryFailedImages().catch(reportFailure('retry the failed images'));
+  });
   browser.permissions.onRemoved.addListener(() => refreshContentScripts(false));
   // On start-up the open pages already have the script (or were opened before the site was turned on).
   refreshContentScripts(false);
@@ -70,6 +73,19 @@ function refreshContentScripts(injectIntoNewSites: boolean): void {
       }
     })
     .catch(reportFailure('update the content script registration'));
+}
+
+/** Images that failed for lack of access get another chance in every open page. */
+async function retryFailedImages(): Promise<void> {
+  const tabs = await browser.tabs.query({});
+  await Promise.all(
+    tabs.map(async (tab) => {
+      if (tab.id !== undefined) {
+        // Pages without the content script do not answer; that is expected.
+        await sendToContentScript(tab.id, { type: 'retry-failed' });
+      }
+    }),
+  );
 }
 
 /** Translates the image a content script asks for; closing the port cancels the work. */

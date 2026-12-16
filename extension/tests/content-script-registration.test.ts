@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import {
+  ALL_SITES_ORIGINS,
   CONTENT_SCRIPT_FILE,
   CONTENT_SCRIPT_ID,
+  coversAllSites,
   desiredMatches,
   injectIntoOpenTabs,
   sitePatterns,
-  sitePermissionPattern,
   syncContentScriptRegistration,
 } from '@/utils/content-script-registration';
 import { createDefaultSettings, saveSettings, setSiteEnabled, type Settings } from '@/utils/settings';
@@ -35,9 +36,16 @@ beforeEach(() => {
 });
 
 describe('patterns', () => {
-  it('covers both protocols of a site and asks for the protocol of the page', () => {
+  it('covers both protocols of a site, and asks for every site of both', () => {
     expect(sitePatterns('leitor.exemplo')).toEqual(['http://leitor.exemplo/*', 'https://leitor.exemplo/*']);
-    expect(sitePermissionPattern('https://leitor.exemplo/obra/1')).toBe('https://leitor.exemplo/*');
+    expect(ALL_SITES_ORIGINS).toEqual(['http://*/*', 'https://*/*']);
+  });
+
+  it('knows when the grants reach the images of any domain', () => {
+    expect(coversAllSites(['http://*/*', 'https://*/*'])).toBe(true);
+    expect(coversAllSites(['<all_urls>'])).toBe(true);
+    expect(coversAllSites(['https://*/*'])).toBe(false);
+    expect(coversAllSites(['https://leitor.exemplo/*'])).toBe(false);
   });
 });
 
@@ -55,6 +63,7 @@ describe('desiredMatches', () => {
 
     expect(desiredMatches(settings, ['<all_urls>'])).toEqual(['http://127.0.0.1/*', 'https://127.0.0.1/*']);
     expect(desiredMatches(settings, ['*://127.0.0.1/*'])).toEqual(['http://127.0.0.1/*', 'https://127.0.0.1/*']);
+    expect(desiredMatches(settings, ['https://*/*'])).toEqual(['https://127.0.0.1/*']);
   });
 });
 

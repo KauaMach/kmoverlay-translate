@@ -37,6 +37,8 @@ export default defineContentScript({
       }
       if (message.type === 'toggle-original') {
         translator.toggleOriginal();
+      } else if (message.type === 'retry-failed') {
+        translator.retryFailed();
       }
       const status = translator.pageStatus();
       // While the site is off there is nothing to report: no answer means "no translator" to the popup.

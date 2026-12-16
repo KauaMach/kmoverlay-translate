@@ -44,8 +44,14 @@ export type TranslateImageResult =
   | { state: 'translated'; imageDataUrls: string[] }
   | { state: 'error'; reason: string };
 
-/** Requests handled by the content script (registered from Fase 3 on). */
-export type ContentRequest = { type: 'get-page-status' } | { type: 'toggle-original' };
+/**
+ * Requests handled by the content script. `retry-failed` comes from the
+ * background when a permission is granted, so images that failed for lack of
+ * access are tried again.
+ */
+export type ContentRequest = { type: 'get-page-status' } | { type: 'toggle-original' } | { type: 'retry-failed' };
+
+const CONTENT_REQUEST_TYPES = new Set(['get-page-status', 'toggle-original', 'retry-failed']);
 
 /** What the content script reports about the current page. */
 export interface PageStatus {
@@ -98,7 +104,7 @@ export function isTranslateImageResult(value: unknown): value is TranslateImageR
 
 /** Type guard for messages the content script handles. */
 export function isContentRequest(message: unknown): message is ContentRequest {
-  return isRecord(message) && (message.type === 'get-page-status' || message.type === 'toggle-original');
+  return isRecord(message) && typeof message.type === 'string' && CONTENT_REQUEST_TYPES.has(message.type);
 }
 
 /** Tells the background script how many images of this tab are waiting, for the badge. */

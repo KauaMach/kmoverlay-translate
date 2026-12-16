@@ -108,6 +108,7 @@ describe('handleCommand (background)', () => {
 describe('content and translation messages', () => {
   it('recognizes the content requests and the queue report', () => {
     expect(isContentRequest({ type: 'get-page-status' })).toBe(true);
+    expect(isContentRequest({ type: 'retry-failed' })).toBe(true);
     expect(isContentRequest({ type: 'check-server' })).toBe(false);
     expect(isBackgroundRequest({ type: 'queue-changed', pending: 3 })).toBe(true);
     expect(isBackgroundRequest({ type: 'queue-changed', pending: -1 })).toBe(false);

@@ -126,7 +126,28 @@ describe('translateImage', () => {
     const missingImage = routes({ [IMAGE_URL]: () => new Response('', { status: 404 }) });
     await expect(translate(signal, missingImage)).resolves.toEqual({
       state: 'error',
-      reason: 'Não foi possível baixar a imagem (HTTP 404).',
+      reason: 'leitor.exemplo recusou a imagem (HTTP 404).',
+    });
+  });
+
+  it('tells a missing access to the image host apart from a network failure', async () => {
+    const blocked = routes({
+      [IMAGE_URL]: () => {
+        throw new TypeError('NetworkError when attempting to fetch resource.');
+      },
+    });
+    const contains = vi.spyOn(fakeBrowser.permissions, 'contains').mockResolvedValue(false as never);
+
+    await expect(translate(new AbortController().signal, blocked)).resolves.toEqual({
+      state: 'error',
+      reason: 'Sem acesso a leitor.exemplo; permita o acesso a todos os sites no popup.',
+    });
+    expect(contains).toHaveBeenCalledWith({ origins: ['https://leitor.exemplo/*'] });
+
+    contains.mockResolvedValue(true as never);
+    await expect(translate(new AbortController().signal, blocked)).resolves.toEqual({
+      state: 'error',
+      reason: 'Não foi possível baixar a imagem de leitor.exemplo.',
     });
   });
 

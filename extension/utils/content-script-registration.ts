@@ -10,15 +10,26 @@ const SITE_PROTOCOLS = ['http', 'https'] as const;
 /** Grants that cover every site, e.g. after the user allows "all sites" in the browser. */
 const ALL_SITES_PATTERNS = new Set(['<all_urls>', '*://*/*']);
 
+/**
+ * Host permissions asked for when a site is turned on. Readers load their
+ * images from other domains (CDNs such as `cdn.asurascans.com`), which the
+ * background can only download with access to them, and hotlink protection
+ * needs the Referer of the page; only access to all sites covers that.
+ */
+export const ALL_SITES_ORIGINS = SITE_PROTOCOLS.map((protocol) => `${protocol}://*/*`);
+
 /** Match patterns of a site (both protocols), as used by permissions and content scripts. */
 export function sitePatterns(host: string): string[] {
   return SITE_PROTOCOLS.map((protocol) => `${protocol}://${host}/*`);
 }
 
-/** Host permission the popup asks for when a site is turned on from a page at `url`. */
-export function sitePermissionPattern(url: string): string {
-  const { protocol, hostname } = new URL(url);
-  return `${protocol}//${hostname}/*`;
+/** True when the granted origins reach every site, so images on any domain can be downloaded. */
+export function coversAllSites(grantedOrigins: readonly string[]): boolean {
+  const granted = new Set(grantedOrigins);
+  return (
+    grantedOrigins.some((origin) => ALL_SITES_PATTERNS.has(origin)) ||
+    ALL_SITES_ORIGINS.every((origin) => granted.has(origin))
+  );
 }
 
 /**
@@ -30,7 +41,13 @@ export function desiredMatches(settings: Settings, grantedOrigins: readonly stri
   const granted = new Set(grantedOrigins);
   const coversEverything = grantedOrigins.some((origin) => ALL_SITES_PATTERNS.has(origin));
   return listEnabledSites(settings).flatMap(([host]) =>
-    sitePatterns(host).filter((pattern) => coversEverything || granted.has(pattern) || granted.has(protocolWildcard(pattern))),
+    sitePatterns(host).filter(
+      (pattern) =>
+        coversEverything ||
+        granted.has(pattern) ||
+        granted.has(protocolWildcard(pattern)) ||
+        granted.has(everyHostOf(pattern)),
+    ),
   );
 }
 
@@ -82,4 +99,9 @@ export async function injectIntoOpenTabs(patterns: readonly string[]): Promise<v
 /** `http://host/*` is also covered by a `*://host/*` grant. */
 function protocolWildcard(pattern: string): string {
   return pattern.replace(/^https?:/, '*:');
+}
+
+// `http://host/*` is also covered by a grant for every host of its protocol (see ALL_SITES_ORIGINS).
+function everyHostOf(pattern: string): string {
+  return pattern.replace(/^(https?):\/\/[^/]+/, '$1://*');
 }

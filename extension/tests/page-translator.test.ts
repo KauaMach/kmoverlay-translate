@@ -146,6 +146,19 @@ describe('createPageTranslator', () => {
     expect(translator.pageStatus()?.showingOriginal).toBe(true);
   });
 
+  it('tries the failed images again when asked (access was granted)', async () => {
+    const image = addImage('page-1');
+    translator.applySettings(enabledSettings());
+    await move([image, { near: true, visible: true }]);
+    translations[0]?.finish({ state: 'error', reason: 'Sem acesso a cdn.exemplo.' });
+
+    translator.retryFailed();
+    await Promise.resolve();
+
+    expect(translations).toHaveLength(2);
+    expect(translations[1]?.request.images[0]?.url).toBe(`https://${HOST}/page-1.png`);
+  });
+
   it('shows a failure and tries again from the overlay', async () => {
     const image = addImage('page-1');
     translator.applySettings(enabledSettings());

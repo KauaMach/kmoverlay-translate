@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  IMAGE_ACCESS_NOTICE,
   buildPopupViewModel,
   formatPageProgress,
   type ConnectedViewModel,
@@ -24,6 +25,7 @@ function buildInput(overrides: Partial<PopupViewModelInput> = {}): PopupViewMode
     serverStatus: ONLINE,
     lastConnectedAt: null,
     pageStatus: null,
+    imageAccess: true,
     now: NOW,
     ...overrides,
   };
@@ -348,5 +350,27 @@ describe('formatPageProgress', () => {
     expect(formatPageProgress(1, 1)).toBe('1 de 1 página');
     expect(formatPageProgress(0, 1)).toBe('0 de 1 página');
     expect(formatPageProgress(5, 12)).toBe('5 de 12 páginas');
+  });
+});
+
+describe('buildPopupViewModel: image access', () => {
+  it('asks for access to all sites while a site translates images without it', () => {
+    const model = expectConnected(
+      buildPopupViewModel(buildInput({ settings: enabledReaderSettings(), imageAccess: false })),
+    );
+
+    expect(model.accessNotice).toEqual(IMAGE_ACCESS_NOTICE);
+  });
+
+  it('says nothing when the access is there, the site is off or only the text is translated', () => {
+    const textOnly = updateSite(enabledReaderSettings(), READER_HOST, { images: false });
+
+    for (const input of [
+      buildInput({ settings: enabledReaderSettings(), imageAccess: true }),
+      buildInput({ imageAccess: false }),
+      buildInput({ settings: textOnly, imageAccess: false }),
+    ]) {
+      expect(expectConnected(buildPopupViewModel(input)).accessNotice).toBeNull();
+    }
   });
 });

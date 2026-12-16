@@ -27,6 +27,8 @@ export interface PageTranslator {
   /** Progress for the popup, or `null` while the site is off. */
   pageStatus(): PageStatus | null;
   toggleOriginal(): void;
+  /** Tries again every image whose translation failed (e.g. after access was granted). */
+  retryFailed(): void;
   stop(): void;
 }
 
@@ -473,6 +475,11 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
     },
     toggleOriginal() {
       setShowingOriginal(!showingOriginal);
+    },
+    retryFailed() {
+      for (const element of [...tracked.keys()]) {
+        retry(element);
+      }
     },
     stop() {
       deactivate();

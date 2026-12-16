@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import { sitePermissionPattern } from '@/utils/content-script-registration';
+import { ALL_SITES_ORIGINS } from '@/utils/content-script-registration';
 import { isSiteSourceLanguage, isTargetLanguage } from '@/utils/languages';
 import { requestPageStatus, requestServerCheck, sendToContentScript, type PageStatus } from '@/utils/messages';
 import { loadLastConnectedAt, type ServerStatus } from '@/utils/server-status';
@@ -22,6 +22,7 @@ interface PopupState {
   previousServerStatus: ServerStatus | null;
   lastConnectedAt: number | null;
   pageStatus: PageStatus | null;
+  imageAccess: boolean;
 }
 
 interface ActiveTab {
@@ -34,8 +35,10 @@ export const SAVE_FAILED_MESSAGE = 'Não foi possível salvar a alteração. Ten
 export const PAGE_STATUS_FAILED_MESSAGE = 'Não foi possível ler o progresso desta página.';
 export const TOGGLE_ORIGINAL_FAILED_MESSAGE = 'Não foi possível alternar entre original e tradução.';
 export const OPEN_OPTIONS_FAILED_MESSAGE = 'Não foi possível abrir as opções.';
-export const SITE_PERMISSION_DENIED_MESSAGE = 'Sem a permissão do navegador, a extensão não consegue ler as imagens deste site.';
-export const SITE_PERMISSION_FAILED_MESSAGE = 'Não foi possível pedir a permissão deste site.';
+export const SITE_PERMISSION_DENIED_MESSAGE =
+  'Sem a permissão do navegador, a extensão não consegue baixar as imagens, que costumam vir de outros domínios.';
+export const SITE_PERMISSION_FAILED_MESSAGE = 'Não foi possível pedir a permissão de acesso aos sites.';
+export const IMAGE_ACCESS_DENIED_MESSAGE = 'Sem esse acesso, as imagens de outros domínios não são traduzidas.';
 /** Shown as the reason of the error card when the background script could not run the check. */
 export const CHECK_FAILED_REASON = 'falha ao verificar o servidor';
 const LOG_PREFIX = 'KMOverlay popup:';
@@ -112,29 +115,44 @@ export async function startPopup(root: HTMLElement): Promise<void> {
   };
 
   /**
-   * Asks for the host permission of the current site. The content script can
-   * only read the images with it; without it the site is turned off again.
+   * Asks for access to all sites (see `ALL_SITES_ORIGINS`). Must run inside a
+   * click: browsers only show the permission prompt for a user gesture.
+   * Resolves to `null` when the request itself failed (already reported).
    */
-  const requestSitePermission = (): void => {
-    const url = state?.tabUrl;
-    if (url === undefined || siteHostFromUrl(url) === null) {
-      return;
-    }
-    let permission: Promise<boolean>;
+  const requestAllSitesAccess = async (): Promise<boolean | null> => {
+    let granted: boolean;
     try {
-      permission = browser.permissions.request({ origins: [sitePermissionPattern(url)] });
+      granted = await browser.permissions.request({ origins: ALL_SITES_ORIGINS });
     } catch (error) {
       report(error, SITE_PERMISSION_FAILED_MESSAGE);
+      return null;
+    }
+    if (granted && state !== null) {
+      state.imageAccess = true;
+      render();
+    }
+    return granted;
+  };
+
+  /** Without the permission the content script cannot run, so the site is turned off again. */
+  const requestSitePermission = (): void => {
+    if (siteHostFromUrl(state?.tabUrl) === null) {
       return;
     }
-    permission.then(
-      (granted) => {
-        if (!granted) {
-          changeCurrentSite((settings, host) => setSiteEnabled(settings, host, false), SITE_PERMISSION_DENIED_MESSAGE);
-        }
-      },
-      (error: unknown) => report(error, SITE_PERMISSION_FAILED_MESSAGE),
-    );
+    void requestAllSitesAccess().then((granted) => {
+      if (granted === false) {
+        changeCurrentSite((settings, host) => setSiteEnabled(settings, host, false), SITE_PERMISSION_DENIED_MESSAGE);
+      }
+    });
+  };
+
+  const grantImageAccess = (): void => {
+    view.showError(null);
+    void requestAllSitesAccess().then((granted) => {
+      if (granted === false) {
+        view.showError(IMAGE_ACCESS_DENIED_MESSAGE);
+      }
+    });
   };
 
   const toggleOriginal = async (): Promise<void> => {
@@ -187,15 +205,17 @@ export async function startPopup(root: HTMLElement): Promise<void> {
       }
     },
     onToggleOriginal: () => void toggleOriginal(),
+    onGrantImageAccess: grantImageAccess,
   };
 
   const view: PopupView = createPopupView(root, handlers);
 
   try {
-    const [settings, lastConnectedAt, tab] = await Promise.all([
+    const [settings, lastConnectedAt, tab, imageAccess] = await Promise.all([
       loadSettings(),
       loadLastConnectedAt(),
       queryActiveTab(),
+      browser.permissions.contains({ origins: ALL_SITES_ORIGINS }),
     ]);
     state = {
       settings,
@@ -205,6 +225,7 @@ export async function startPopup(root: HTMLElement): Promise<void> {
       previousServerStatus: null,
       lastConnectedAt,
       pageStatus: null,
+      imageAccess,
     };
   } catch (error) {
     report(error, LOAD_FAILED_MESSAGE);
