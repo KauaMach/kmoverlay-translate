@@ -8,6 +8,7 @@ from http import HTTPStatus
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from PIL import Image
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -51,6 +52,13 @@ PRIORITIES = {"visible": PRIORITY_VISIBLE, "prefetch": PRIORITY_PREFETCH}
 NOT_CACHED_CODE = "not-cached"
 NOT_CACHED_MESSAGE = "Estas imagens ainda não foram traduzidas com estas opções."
 INVALID_OPTIONS_MESSAGE = "As opções não seguem o contrato da API."
+INVALID_CONTEXT_MESSAGE = (
+    "Só a primeira e a última fatia de uma tira podem ir como contexto, "
+    "e ao menos uma imagem precisa ser traduzida."
+)
+# Height of a context slice that is read, in widths of the strip: enough for
+# the largest balloons cut at the edge.
+CONTEXT_BAND_WIDTHS = 2.0
 MILLISECONDS_PER_SECOND = 1000
 # Pixels kept around each changed area, so the smoothed edges of the letters are not cut.
 PATCH_MARGIN = 2
@@ -86,6 +94,7 @@ def create_api_router(
     ) -> Response:
         parsed_options = parse_options(options)
         check_image_count(len(images), settings.max_images_per_request)
+        check_context_indexes(parsed_options, len(images))
         uploaded = [
             await read_uploaded_image(upload, settings.max_image_bytes, settings.max_image_pixels)
             for upload in images
@@ -162,6 +171,21 @@ def check_image_count(count: int, maximum: int) -> None:
         )
 
 
+def check_context_indexes(options: TranslateOptions, image_count: int) -> None:
+    """Raises a 422 `ApiError` unless the context slices are the ends of a strip."""
+    indexes = set(options.context_indexes)
+    valid = (
+        len(indexes) == len(options.context_indexes)
+        and indexes <= {0, image_count - 1}
+        and len(indexes) < image_count
+        and (not indexes or options.reading_direction == "strip")
+    )
+    if not valid:
+        raise ApiError(
+            HTTPStatus.UNPROCESSABLE_ENTITY, INVALID_REQUEST_CODE, INVALID_CONTEXT_MESSAGE
+        )
+
+
 def cache_key(
     image_sha256s: Sequence[str], options: TranslateOptions, pipeline_version: str
 ) -> str:
@@ -185,7 +209,7 @@ async def run_stages(
 ) -> list[ImageResult]:
     """Runs each stage of the pipeline in a worker thread and records how long it took."""
     pipeline_options = to_pipeline_options(options)
-    images = [image.image for image in uploaded]
+    images = pipeline_images(uploaded, options.context_indexes)
     work = await timed(timings, "read", pipeline.read, images, pipeline_options)
     work = await timed(timings, "translate", pipeline.translate_text, work, pipeline_options)
     return await timed(
@@ -196,7 +220,7 @@ async def run_stages(
         work,
         uploaded,
         pipeline_options,
-        options.output,
+        options,
     )
 
 
@@ -210,19 +234,44 @@ async def timed[Result](
     return result
 
 
+def pipeline_images(
+    uploaded: Sequence[UploadedImage], context_indexes: Sequence[int]
+) -> list[Image.Image]:
+    """The images for the pipeline; a context slice keeps only the band next to the strip."""
+    images = []
+    for index, image in enumerate(uploaded):
+        picture = image.image
+        if index in context_indexes:
+            band = min(picture.height, round(picture.width * CONTEXT_BAND_WIDTHS))
+            # The first image is above the strip (its bottom matters), the last one below it.
+            top = picture.height - band if index == 0 else 0
+            picture = picture.crop((0, top, picture.width, top + band))
+        images.append(picture)
+    return images
+
+
 def render_results(
     pipeline: PagePipeline[Any],
     work: Any,
     uploaded: Sequence[UploadedImage],
-    options: PipelineOptions,
-    output: Output,
+    pipeline_options: PipelineOptions,
+    options: TranslateOptions,
 ) -> list[ImageResult]:
     """Writes the translations and encodes the results in the format of the contract."""
-    page_results = pipeline.render(work, options)
+    page_results = pipeline.render(work, pipeline_options)
     return [
-        to_image_result(image, result, output)
-        for image, result in zip(uploaded, page_results, strict=True)
+        context_result(image)
+        if index in options.context_indexes
+        else to_image_result(image, result, options.output)
+        for index, (image, result) in enumerate(zip(uploaded, page_results, strict=True))
     ]
+
+
+def context_result(image: UploadedImage) -> ImageResult:
+    """A context slice gets nothing: it is translated as a target in another request."""
+    return ImageResult(
+        image_sha256=image.sha256, width=image.image.width, height=image.image.height, regions=[]
+    )
 
 
 def elapsed_ms(started: float) -> int:

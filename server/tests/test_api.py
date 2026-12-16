@@ -5,6 +5,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -140,6 +141,64 @@ def test_strip_slices_keep_their_order(client: TestClient, auth_headers: dict[st
 
     hashes = [result["image_sha256"] for result in response.json()["results"]]
     assert hashes == [hashlib.sha256(data).hexdigest() for data in slices]
+
+
+class RecordingPipeline(CountingPipeline):
+    """Remembers the size of the images each request gave to the pipeline."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sizes: list[tuple[int, int]] = []
+
+    def read(
+        self, images: Sequence[Image.Image], options: PipelineOptions
+    ) -> tuple[Image.Image, ...]:
+        self.sizes.extend(image.size for image in images)
+        return super().read(images, options)
+
+
+def test_context_slices_are_cut_to_the_edge_and_come_back_empty(
+    auth_headers: dict[str, str],
+) -> None:
+    pipeline = RecordingPipeline()
+    client = make_client(ServerSettings(token=TEST_TOKEN), pipeline)
+    slices = [png_bytes(100, 1000), png_bytes(100, 300), png_bytes(100, 150)]
+    options = {
+        **OPTIONS,
+        "reading_direction": "strip",
+        "output": "patches",
+        "context_indexes": [0, 2],
+    }
+
+    response = translate(client, auth_headers, slices, options)
+
+    above, target, below = response.json()["results"]
+    # A band two widths tall; a short slice goes whole.
+    assert pipeline.sizes == [(100, 200), (100, 300), (100, 150)]
+    assert (above["height"], above["patches"], above["regions"]) == (1000, [], [])
+    assert (below["patches"], below["regions"]) == ([], [])
+    assert target["patches"] != []
+
+
+@pytest.mark.parametrize(
+    ("context_indexes", "reading_direction"),
+    [([1], "strip"), ([0, 0], "strip"), ([0, 1, 2], "strip"), ([0], "ltr")],
+)
+def test_context_slices_must_be_the_ends_of_a_strip(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    context_indexes: list[int],
+    reading_direction: str,
+) -> None:
+    options = {
+        **OPTIONS,
+        "reading_direction": reading_direction,
+        "context_indexes": context_indexes,
+    }
+
+    response = translate(client, auth_headers, [png_bytes()] * 3, options)
+
+    assert (response.status_code, error_code(response)) == (422, "invalid-request")
 
 
 def test_repeated_requests_come_from_the_cache(

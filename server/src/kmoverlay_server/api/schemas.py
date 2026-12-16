@@ -1,6 +1,6 @@
 """Request and response bodies of the API contract."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -29,8 +29,12 @@ class TranslateOptions(BaseModel):
     # Only orders the work; it never changes the result, so it is left out of cache keys.
     priority: Literal["visible", "prefetch"] = "visible"
     series_id: str | None = Field(default=None, max_length=MAX_SERIES_ID_LENGTH)
+    context_indexes: tuple[int, ...] = ()
+    """Strip slices sent only so balloons cut at the edge are read whole: the
+    first and/or the last image. Only the part next to the others is read, and
+    their results come back empty."""
 
-    def cache_fields(self) -> dict[str, str | None]:
+    def cache_fields(self) -> dict[str, Any]:
         """Options that change the result, for the cache key."""
         return self.model_dump(exclude={"priority"})
 
