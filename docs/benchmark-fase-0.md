@@ -20,12 +20,15 @@ Resultados das medições da Fase 0 (ver [plano-implementacao.md](plano-implemen
 | qwen3:4b | v1 | 4,1 | 1,9 | 2,3 | 45,3 |
 | gemma3:4b | **v2** | 4,3 | 1,4 | 1,7 | **65,6** |
 | qwen3:4b | v2 | 3,2 | 1,5 | 1,5 | 50,3 |
+| gemma3:4b | **v3** | 2,9 | 1,5 | 6,1 | **66,5** |
 
 O **prompt v2** acrescenta ao v1:
 - avisa que as maiúsculas vêm do OCR;
 - pede português do Brasil falado, sem formas de Portugal;
 - manda traduzir expressões pelo sentido e usar a cena como contexto;
 - inclui dois exemplos de tradução, que não fazem parte do conjunto de avaliação.
+
+O **prompt v3** (15/12/2026) muda o formato da resposta: cada tradução vem com o número do seu balão (`{"1": "...", "2": "..."}`), e páginas longas vão em partes de até 16 balões, cada parte com as falas anteriores como contexto. Numa página real com 29 balões, o v2 começou a resposta repetindo um exemplo do prompt, e cada balão recebeu a fala de 3 balões antes; com o v3 todas ficaram no balão certo.
 
 ### Observações
 

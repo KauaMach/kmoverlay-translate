@@ -8,6 +8,7 @@ import pytest
 from kmoverlay_server.pipeline.translators import TranslationRequest, TranslatorError
 from kmoverlay_server.pipeline.translators.ollama import (
     DEFAULT_KEEP_ALIVE,
+    MAX_SEGMENTS_PER_CALL,
     PROMPT_VERSION,
     OllamaTranslator,
     build_messages,
@@ -19,12 +20,12 @@ REQUEST = TranslationRequest("en", "pt-BR")
 MODEL = "gemma3:4b"
 
 
+def numbered(texts: list[str]) -> dict[str, str]:
+    return {str(number): text for number, text in enumerate(texts, start=1)}
+
+
 def chat_answer(translations: list[str] | str) -> httpx.Response:
-    content = (
-        translations
-        if isinstance(translations, str)
-        else json.dumps({"translations": translations})
-    )
+    content = translations if isinstance(translations, str) else json.dumps(numbered(translations))
     return httpx.Response(
         200, json={"message": {"role": "assistant", "content": content}, "done": True}
     )
@@ -61,11 +62,41 @@ def test_translates_the_whole_page_in_one_call() -> None:
     assert "English" in payload["messages"][0]["content"]
     assert "Brazilian Portuguese" in payload["messages"][0]["content"]
     assert json.loads(payload["messages"][-1]["content"]) == {
-        "segments": ["YOU ARE LATE!", "THE TRAIN WAS DELAYED!"]
+        "segments": {"1": "YOU ARE LATE!", "2": "THE TRAIN WAS DELAYED!"}
     }
 
 
-def test_falls_back_to_one_balloon_at_a_time_when_the_count_is_wrong() -> None:
+def test_the_answer_is_keyed_by_segment_number() -> None:
+    schema = translations_schema(2)
+
+    assert schema["required"] == ["1", "2"]
+    assert schema["additionalProperties"] is False
+    # Keys answered out of order still land on the right balloon.
+    translator, _ = translator_with(
+        lambda _request: chat_answer(json.dumps({"2": "segunda", "1": "primeira"}))
+    )
+    assert translator.translate(["FIRST", "SECOND"], REQUEST) == ["primeira", "segunda"]
+
+
+def test_long_pages_are_split_and_each_part_sees_the_previous_lines() -> None:
+    segments = [f"LINE {number}" for number in range(MAX_SEGMENTS_PER_CALL + 2)]
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked = json.loads(json.loads(request.content)["messages"][-1]["content"])["segments"]
+        return chat_answer([text.lower() for text in asked.values()])
+
+    translator, sent = translator_with(answer)
+
+    result = translator.translate(segments, REQUEST)
+
+    assert result == [segment.lower() for segment in segments]
+    assert len(sent) == 2
+    second = json.loads(sent[1][1]["messages"][-1]["content"])
+    assert second["previous_page"] == segments[:MAX_SEGMENTS_PER_CALL]
+    assert list(second["segments"].values()) == segments[MAX_SEGMENTS_PER_CALL:]
+
+
+def test_falls_back_to_one_balloon_at_a_time_when_a_segment_is_missing() -> None:
     answers = iter([chat_answer(["só uma"]), chat_answer(["primeira"]), chat_answer("not json")])
     translator, sent = translator_with(lambda _request: next(answers))
 
@@ -126,8 +157,10 @@ def test_unload_frees_the_model() -> None:
 
 
 def test_parsing_rejects_malformed_answers() -> None:
-    assert parse_translations({"message": {"content": '{"translations": [" Oi "]}'}}, 1) == ["Oi"]
-    assert parse_translations({"message": {"content": '{"translations": [1]}'}}, 1) is None
+    assert parse_translations({"message": {"content": '{"1": " Oi "}'}}, 1) == ["Oi"]
+    assert parse_translations({"message": {"content": '{"1": 1}'}}, 1) is None
+    assert parse_translations({"message": {"content": '{"1": "a"}'}}, 2) is None
+    assert parse_translations({"message": {"content": '["a"]'}}, 1) is None
     assert parse_translations({"message": {"content": "{}"}}, 1) is None
     assert parse_translations({"error": "x"}, 1) is None
 
@@ -169,7 +202,7 @@ def test_brazilian_portuguese_gets_style_rules_and_worked_examples() -> None:
     assert [message["role"] for message in messages[1:]] == ["user", "assistant"] * 2 + ["user"]
     for user, assistant in zip(messages[1:-1:2], messages[2:-1:2], strict=True):
         examples = json.loads(user["content"])["segments"]
-        assert len(json.loads(assistant["content"])["translations"]) == len(examples)
+        assert list(json.loads(assistant["content"])) == list(examples)
 
 
 def test_other_targets_get_no_brazilian_rules() -> None:

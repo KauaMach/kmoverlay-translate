@@ -3,6 +3,7 @@
 import json
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -18,8 +19,10 @@ REQUEST_TIMEOUT_SECONDS = 180.0
 # Low temperature: the same balloon should get the same translation.
 TEMPERATURE = 0.2
 # Raised whenever the prompt or the examples change (see docs/benchmark-fase-0.md).
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 HTTP_NOT_FOUND = 404
+# Long pages are split: small models drift on long answers, and each call returns sooner.
+MAX_SEGMENTS_PER_CALL = 16
 
 SYSTEM_PROMPT = """You are a professional comic book translator. Translate the speech balloons
 of one comic page from {source} to {target}.
@@ -33,7 +36,9 @@ of one comic page from {source} to {target}.
 - Translate idioms, slang and expressions by their meaning, with a natural equivalent.
 - Keep names. Keep the punctuation "...", "!", "?" and "?!".
 - Translate sound effects and actions between asterisks too (e.g. *SIGH*).{style}
-- Answer only with JSON: {{"translations": ["...", "..."]}}."""
+- The earlier messages are only examples: never repeat their text.
+- Answer only with JSON that maps each segment number to its translation:
+  {{"1": "...", "2": "..."}}."""
 
 # Extra rules for targets where small models drift to another variety of the language.
 TARGET_STYLE = {
@@ -65,7 +70,11 @@ logger = logging.getLogger(__name__)
 
 
 class OllamaTranslator:
-    """Translates a whole page in one chat call, falling back to one call per balloon."""
+    """Translates a page in a few chat calls, falling back to one call per balloon.
+
+    Answers are keyed by segment number: with a plain list, small models sometimes
+    start by repeating the examples, shifting every translation to the wrong balloon.
+    """
 
     def __init__(
         self,
@@ -83,19 +92,13 @@ class OllamaTranslator:
 
     def translate(self, segments: Sequence[str], request: TranslationRequest) -> list[str]:
         """Translates the page; a balloon the model keeps failing on stays in the original."""
-        if not segments:
-            return []
-        page = self._chat(segments, request)
-        if page is not None:
-            return page
-        # Texts are not logged: they come from the pages the user reads.
-        logger.warning(
-            "Ollama answered badly for %d segments; translating one by one", len(segments)
-        )
-        translations = []
-        for segment in segments:
-            single = self._chat([segment], request)
-            translations.append(single[0] if single is not None else segment)
+        translations: list[str] = []
+        context = request.context
+        for start in range(0, len(segments), MAX_SEGMENTS_PER_CALL):
+            chunk = segments[start : start + MAX_SEGMENTS_PER_CALL]
+            translations.extend(self._translate_chunk(chunk, replace(request, context=context)))
+            # The lines just translated give context to the next part of the page.
+            context = tuple(chunk)
         return translations
 
     def warm_up(self) -> None:
@@ -117,6 +120,20 @@ class OllamaTranslator:
         except httpx.HTTPError as error:
             # Not fatal: Ollama frees the model by itself after the keep-alive time anyway.
             logger.warning("Could not unload the Ollama model %s: %s", self._model, error)
+
+    def _translate_chunk(self, segments: Sequence[str], request: TranslationRequest) -> list[str]:
+        page = self._chat(segments, request)
+        if page is not None:
+            return page
+        # Texts are not logged: they come from the pages the user reads.
+        logger.warning(
+            "Ollama answered badly for %d segments; translating one by one", len(segments)
+        )
+        translations = []
+        for segment in segments:
+            single = self._chat([segment], request)
+            translations.append(single[0] if single is not None else segment)
+        return translations
 
     def _chat(self, segments: Sequence[str], request: TranslationRequest) -> list[str] | None:
         """One chat call; `None` when the answer does not have one translation per segment."""
@@ -152,25 +169,25 @@ class OllamaTranslator:
 
 
 def translations_schema(count: int) -> dict[str, Any]:
-    """JSON schema Ollama uses to constrain the answer: exactly `count` strings."""
+    """JSON schema Ollama uses to constrain the answer: one string per segment number."""
+    keys = segment_keys(count)
     return {
         "type": "object",
-        "properties": {
-            "translations": {
-                "type": "array",
-                "items": {"type": "string"},
-                "minItems": count,
-                "maxItems": count,
-            }
-        },
-        "required": ["translations"],
+        "properties": {key: {"type": "string"} for key in keys},
+        "required": keys,
+        "additionalProperties": False,
     }
 
 
-def parse_translations(body: Any, expected: int) -> list[str] | None:
-    """Translations from an Ollama chat answer.
+def segment_keys(count: int) -> list[str]:
+    """Segment numbers as JSON keys, starting at 1 as people count."""
+    return [str(number) for number in range(1, count + 1)]
 
-    Returns `None` when the answer is malformed or has the wrong number of translations.
+
+def parse_translations(body: Any, expected: int) -> list[str] | None:
+    """Translations from an Ollama chat answer, in segment order.
+
+    Returns `None` when the answer is malformed or misses a segment.
     """
     message = body.get("message") if isinstance(body, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
@@ -180,14 +197,12 @@ def parse_translations(body: Any, expected: int) -> list[str] | None:
         parsed = json.loads(content)
     except json.JSONDecodeError:
         return None
-    translations = parsed.get("translations") if isinstance(parsed, dict) else None
-    if (
-        not isinstance(translations, list)
-        or len(translations) != expected
-        or not all(isinstance(item, str) for item in translations)
-    ):
+    if not isinstance(parsed, dict):
         return None
-    return [item.strip() for item in translations]
+    translations = [parsed.get(key) for key in segment_keys(expected)]
+    if not all(isinstance(item, str) for item in translations):
+        return None
+    return [item.strip() for item in translations if isinstance(item, str)]
 
 
 def build_messages(segments: Sequence[str], request: TranslationRequest) -> list[dict[str, str]]:
@@ -201,12 +216,16 @@ def build_messages(segments: Sequence[str], request: TranslationRequest) -> list
     for example_segments, example_translations in FEW_SHOT_EXAMPLES.get(
         request.target_language, []
     ):
-        messages.append({"role": "user", "content": _as_json({"segments": example_segments})})
         messages.append(
-            {"role": "assistant", "content": _as_json({"translations": example_translations})}
+            {"role": "user", "content": _as_json({"segments": _numbered(example_segments)})}
         )
+        messages.append({"role": "assistant", "content": _as_json(_numbered(example_translations))})
     messages.append({"role": "user", "content": _as_json(_user_content(segments, request))})
     return messages
+
+
+def _numbered(texts: Sequence[str]) -> dict[str, str]:
+    return dict(zip(segment_keys(len(texts)), texts, strict=True))
 
 
 def _as_json(value: dict[str, Any]) -> str:
@@ -214,7 +233,7 @@ def _as_json(value: dict[str, Any]) -> str:
 
 
 def _user_content(segments: Sequence[str], request: TranslationRequest) -> dict[str, Any]:
-    content: dict[str, Any] = {"segments": list(segments)}
+    content: dict[str, Any] = {"segments": _numbered(segments)}
     if request.context:
         content["previous_page"] = list(request.context)
     return content
