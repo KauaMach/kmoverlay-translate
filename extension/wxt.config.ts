@@ -4,8 +4,9 @@ export default defineConfig({
   manifest: {
     name: 'KMOverlay Translate',
     description: 'Traduz balões de HQ e o texto das páginas no lugar, usando um servidor local.',
-    // `scripting` registers the content script only on the sites the user turns on.
-    permissions: ['storage', 'activeTab', 'scripting'],
+    // `scripting` registers the content script only on the sites the user turns on;
+    // `declarativeNetRequestWithHostAccess` gives the image downloads the Referer of their page.
+    permissions: ['storage', 'activeTab', 'scripting', 'declarativeNetRequestWithHostAccess'],
     // The default local server is always reachable; any other server address is
     // requested at runtime from the options page.
     host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'],

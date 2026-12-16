@@ -8,6 +8,7 @@ import {
   sendToContentScript,
   type TranslateImageResult,
 } from '@/utils/messages';
+import { clearRefererRules } from '@/utils/referer-rules';
 import { checkConfiguredServer, type ServerStatus } from '@/utils/server-status';
 import { getSite, setSiteEnabled, siteHostFromUrl, updateSettings, watchSettings } from '@/utils/settings';
 import { translateImage } from '@/utils/translation-client';
@@ -56,6 +57,7 @@ export default defineBackground(() => {
   browser.permissions.onRemoved.addListener(() => refreshContentScripts(false));
   // On start-up the open pages already have the script (or were opened before the site was turned on).
   refreshContentScripts(false);
+  clearRefererRules().catch(reportFailure('clear the Referer rules'));
 });
 
 /**
@@ -100,7 +102,8 @@ function handleTranslationPort(port: Browser.runtime.Port): void {
       port.disconnect();
       return;
     }
-    translateImage(message, controller.signal).then(
+    // The page that opened the port shows the images: its origin is their Referer.
+    translateImage(message, { signal: controller.signal, pageUrl: port.sender?.url }).then(
       (result) => answerPort(port, controller.signal, result),
       (error: unknown) => {
         if (controller.signal.aborted) {

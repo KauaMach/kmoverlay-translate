@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { createImageCache, imageCacheKey, type CachedTranslation, type ImageCache } from './image-cache';
 import type { TranslateImageRequest, TranslateImageResult } from './messages';
+import { withPageReferer } from './referer-rules';
 import { isLocalServer, serverPermissionPattern } from './server-status';
 import { loadSettings, type Settings } from './settings';
 
@@ -34,26 +35,40 @@ interface ServerTranslateOptions {
   priority: 'visible' | 'prefetch';
 }
 
+/** How a translation runs; only `signal` is required. */
+export interface TranslateImageOptions {
+  /** Aborts every request. */
+  signal: AbortSignal;
+  /** Page that shows the images: its origin goes as the Referer of the downloads. */
+  pageUrl?: string;
+  fetchFunction?: typeof fetch;
+  cache?: ImageCache;
+}
+
 /**
  * Translates one image, or consecutive slices of a strip: downloads them (the
  * background script is not limited by CORS) and looks for the translation, in
  * this order, in the browser cache, in the server cache, and only then uploads
  * the images. Pages in the browser cache are used when the server has the same
  * pipeline version or does not answer, so translated pages still show with the
- * server off. Failures become an `error` result with a message for the reader;
- * `signal` aborts every request.
+ * server off. Failures become an `error` result with a message for the reader.
  */
 export async function translateImage(
   request: TranslateImageRequest,
-  signal: AbortSignal,
-  fetchFunction: typeof fetch = fetch,
-  cache: ImageCache = sharedImageCache(),
+  options: TranslateImageOptions,
 ): Promise<TranslateImageResult> {
+  const { signal, pageUrl } = options;
+  const fetchFunction = options.fetchFunction ?? fetch;
+  const cache = options.cache ?? sharedImageCache();
   const settings = await loadSettings();
   if (!(await canReachServer(settings.serverUrl))) {
     return { state: 'error', reason: NO_SERVER_PERMISSION_REASON };
   }
-  const downloads = await Promise.all(request.images.map((entry) => downloadImage(entry.url, signal, fetchFunction)));
+  const downloads = await Promise.all(
+    request.images.map((entry) =>
+      withPageReferer(entry.url, pageUrl, () => downloadImage(entry.url, signal, fetchFunction)),
+    ),
+  );
   const images: DownloadedImage[] = [];
   for (const download of downloads) {
     if (download.state === 'error') {
@@ -68,11 +83,11 @@ export async function translateImage(
   if (stored !== null) {
     return { state: 'translated', imageDataUrls: stored };
   }
-  const options = toServerOptions(request);
+  const serverOptions = toServerOptions(request);
   const cached = await callServer(
     settings,
     LOOKUP_PATH,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image_sha256s: hashes, options }) },
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image_sha256s: hashes, options: serverOptions }) },
     signal,
     fetchFunction,
   );
@@ -81,7 +96,7 @@ export async function translateImage(
   }
   const form = new FormData();
   images.forEach((image, index) => form.append('images', new Blob([image.bytes], { type: image.type }), `image-${index}`));
-  form.append('options', JSON.stringify(options));
+  form.append('options', JSON.stringify(serverOptions));
   return finish(await callServer(settings, TRANSLATE_PATH, { method: 'POST', body: form }, signal, fetchFunction), targets, cache, keys);
 }
 

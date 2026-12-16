@@ -56,7 +56,7 @@ let cache: ImageCache;
 
 /** Translates `REQUEST` with an empty in-memory browser cache (reset before each test). */
 function translate(signal: AbortSignal, fetchFunction: typeof fetch) {
-  return translateImage(REQUEST, signal, fetchFunction, cache);
+  return translateImage(REQUEST, { signal, fetchFunction, cache });
 }
 
 beforeEach(async () => {
@@ -298,7 +298,7 @@ describe('translateImage with strip slices', () => {
       [`${SERVER}/v1/translate`]: () => json(STRIP_BODY),
     });
 
-    const result = await translateImage(STRIP_REQUEST, new AbortController().signal, fetchFunction, cache);
+    const result = await translateImage(STRIP_REQUEST, { signal: new AbortController().signal, fetchFunction, cache });
 
     expect(result).toEqual({
       state: 'translated',
@@ -323,7 +323,9 @@ describe('translateImage with strip slices', () => {
       [`${SERVER}/v1/lookup`]: () => json({ ...STRIP_BODY, results: STRIP_BODY.results.slice(0, 2) }),
     });
 
-    await expect(translateImage(STRIP_REQUEST, new AbortController().signal, fetchFunction, cache)).resolves.toEqual({
+    await expect(
+      translateImage(STRIP_REQUEST, { signal: new AbortController().signal, fetchFunction, cache }),
+    ).resolves.toEqual({
       state: 'error',
       reason: NO_IMAGE_RESULT_REASON,
     });
