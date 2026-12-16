@@ -4,9 +4,9 @@
   all: initial;
 }
 
+/* Placed over the whole picture by image-layer.ts. */
 .translation {
   position: absolute;
-  inset: 0;
   display: block;
 }
 

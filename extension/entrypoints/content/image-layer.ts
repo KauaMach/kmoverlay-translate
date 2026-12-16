@@ -4,13 +4,15 @@ import { h } from '@/utils/dom';
 import type { TranslatedImage, TranslatedPatch } from '@/utils/messages';
 import layerCss from './image-layer.css?inline';
 import { ensureOverlayFonts } from './overlay-fonts';
+import type { PictureGeometry } from './picture-geometry';
 
 /** Above page content, below the browser's own UI (the maximum z-index is 2147483647). */
 const LAYER_Z_INDEX = 2147483000;
 
 /**
  * Inline styles resist most page CSS. The layer never takes clicks, so links
- * and page turns on the original image keep working.
+ * and page turns on the original image keep working, and it clips what lies
+ * outside the image, as the image clips a picture cropped by `object-fit`.
  */
 const HOST_STYLE = [
   'position: fixed',
@@ -22,6 +24,7 @@ const HOST_STYLE = [
   'padding: 0',
   'border: 0',
   'pointer-events: none',
+  'overflow: hidden',
   `z-index: ${LAYER_Z_INDEX}`,
   'display: none',
 ].join('; ');
@@ -36,8 +39,8 @@ export interface ImageLayer {
    * back from the original is instant.
    */
   showTranslation(image: TranslatedImage | null): void;
-  /** Moves the layer over the image (viewport coordinates), or hides it with `null`. */
-  place(rect: DOMRect | null): void;
+  /** Moves the layer over the picture of the image, or hides it with `null`. */
+  place(geometry: PictureGeometry | null): void;
   destroy(): void;
 }
 
@@ -71,15 +74,21 @@ export function createImageLayer(callbacks: ImageOverlayCallbacks): ImageLayer {
       }
       translation.hidden = false;
     },
-    place(rect) {
-      if (rect === null) {
+    place(geometry) {
+      if (geometry === null) {
         host.style.display = 'none';
         return;
       }
+      const { clip, picture } = geometry;
       host.style.display = 'block';
-      host.style.transform = `translate(${rect.left}px, ${rect.top}px)`;
-      host.style.width = `${rect.width}px`;
-      host.style.height = `${rect.height}px`;
+      host.style.transform = `translate(${clip.left}px, ${clip.top}px)`;
+      host.style.width = `${clip.width}px`;
+      host.style.height = `${clip.height}px`;
+      // The parts are placed on the whole picture, which may be offset or larger (object-fit).
+      translation.style.left = `${picture.left - clip.left}px`;
+      translation.style.top = `${picture.top - clip.top}px`;
+      translation.style.width = `${picture.width}px`;
+      translation.style.height = `${picture.height}px`;
     },
     destroy() {
       overlay.destroy();

@@ -4,6 +4,7 @@ import { getSite, type Settings } from '@/utils/settings';
 import type { SourceLanguage, TargetLanguage } from '@/utils/languages';
 import { isLargeEnough, translatableImageUrl } from './image-candidates';
 import { createImageLayer, type ImageLayer } from './image-layer';
+import { pictureGeometry } from './picture-geometry';
 import type { ProximityCallback, ProximityChange, ProximityObserver } from './proximity-observer';
 import { continuesStrip, MAX_BATCH_HEIGHT_WIDTHS, STRIP_BATCH_SIZE } from './strip-neighbors';
 import { TranslationQueue } from './translation-queue';
@@ -84,7 +85,7 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
   function placeLayers(): void {
     placementFrame = null;
     for (const item of tracked.values()) {
-      item.layer.place(item.visible ? item.element.getBoundingClientRect() : null);
+      item.layer.place(item.visible ? pictureGeometry(item.element) : null);
     }
   }
 

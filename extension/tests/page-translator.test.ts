@@ -170,6 +170,28 @@ describe('createPageTranslator', () => {
     expect(shownPatches(layer!)).toEqual([patch]);
   });
 
+  it('draws the translation where the picture is, inside an image with object-fit', async () => {
+    // A single-page reader: the element fills the screen and the page is fitted inside it.
+    const image = addImage('page-1');
+    image.style.objectFit = 'contain';
+    const box = { left: 0, top: 0, width: 1000, height: 600, right: 1000, bottom: 600, x: 0, y: 0 };
+    Object.defineProperty(image, 'getBoundingClientRect', { value: () => ({ ...box, toJSON: () => box }) });
+    translator.applySettings(enabledSettings());
+    await move([image, { near: true, visible: true }]);
+    translations[0]?.finish({ state: 'translated', images: [translatedPage()] });
+
+    const [layer] = layers();
+    await vi.waitFor(() => expect(layer!.style.display).toBe('block'));
+    const translation = layer!.shadowRoot?.querySelector<HTMLElement>('.translation');
+    expect([layer!.style.width, layer!.style.height]).toEqual(['1000px', '600px']);
+    expect([translation?.style.left, translation?.style.top, translation?.style.width, translation?.style.height]).toEqual([
+      '300px',
+      '0px',
+      '400px',
+      '600px',
+    ]);
+  });
+
   it('tries the failed images again when asked (access was granted)', async () => {
     const image = addImage('page-1');
     translator.applySettings(enabledSettings());
