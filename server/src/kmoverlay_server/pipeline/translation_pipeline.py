@@ -119,7 +119,7 @@ def _page_result(
         return PageResult(image=None, regions=regions)
     erased, colors = erase_text(image, blocks)
     return PageResult(
-        image=render_translations(erased, blocks, colors, translations), regions=regions
+        image=render_translations(erased, blocks, colors, translations).image, regions=regions
     )
 
 

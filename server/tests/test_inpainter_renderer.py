@@ -6,6 +6,7 @@ from kmoverlay_server.pipeline.text_blocks import TextBlock, TextLine
 from kmoverlay_server.pipeline.text_renderer import (
     MIN_FONT_SIZE,
     fit_text,
+    flood_from,
     load_font,
     render_translations,
     text_area,
@@ -95,6 +96,22 @@ def test_translations_are_written_in_capitals_inside_the_balloon() -> None:
 
     rendered = render_translations(erased, [block], colors, ["Olá, você!"])
 
-    assert dark_pixels(rendered, BALLOON) > dark_pixels(erased, BALLOON)
+    assert dark_pixels(rendered.image, BALLOON) > dark_pixels(erased, BALLOON)
     # Nothing is drawn outside the balloon.
-    assert dark_pixels(rendered, (0, 0, 90, 320)) == dark_pixels(erased, (0, 0, 90, 320))
+    assert dark_pixels(rendered.image, (0, 0, 90, 320)) == dark_pixels(erased, (0, 0, 90, 320))
+    [area] = rendered.text_areas
+    assert area == text_area(erased, block, colors[0].background)
+
+
+def test_the_flood_follows_pillow_rules() -> None:
+    # A white square split by a gray wall; the seed is on the left half.
+    pixels = np.full((20, 20, 3), 255, dtype=np.uint8)
+    pixels[:, 10] = (200, 200, 200)
+    pixels[5, 5] = (245, 245, 245)  # close to white (difference 30): still balloon
+    pixels[6, 5] = (0, 0, 0)  # a letter left behind blocks nothing around it
+
+    flooded = flood_from(pixels, (2, 2), WHITE)
+
+    assert flooded[:, :10].sum() == 20 * 10 - 1
+    assert not flooded[:, 10:].any()
+    assert flooded[5, 5]

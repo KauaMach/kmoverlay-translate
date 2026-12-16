@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -18,13 +19,23 @@ FONT_SIZE_PER_LINE_HEIGHT = 1.15
 LINE_SPACING_RATIO = 0.12
 # The balloon is searched up to this fraction of the block size around it.
 BALLOON_SEARCH_RATIO = 0.8
-# Pixels this close to the balloon color count as balloon when flooding it.
+# Pixels this close to the balloon color (sum of the channel differences) count
+# as balloon when flooding it.
 FLOOD_THRESHOLD = 40
+# Value the flood writes in the mask of similar pixels (which holds 0 and 1).
+FLOODED = 2
 # Rectangle inside an oval balloon where text can go (1/√2 ≈ 0.71, a bit more for rounder text).
 INSCRIBED_RATIO = 0.78
 # Without a closed balloon (caption on a drawing), the text may spread a little.
 OPEN_AREA_PADDING_RATIO = 0.1
-FLOOD_MARKER: Color = (1, 254, 3)
+
+
+@dataclass(frozen=True)
+class RenderedPage:
+    """The image with the translations and, per block, the area where its text went."""
+
+    image: Image.Image
+    text_areas: tuple[Box, ...]
 
 
 @dataclass(frozen=True)
@@ -40,18 +51,27 @@ def render_translations(
     blocks: list[TextBlock],
     colors: list[BlockColors],
     translations: list[str],
-) -> Image.Image:
-    """Draws each translation in the balloon of its block (the image must be already erased)."""
+) -> RenderedPage:
+    """Draws each translation in the balloon of its block (the image must be already erased).
+
+    The balloons are measured on `image` before anything is drawn, so a text
+    never blocks the flood of a neighbor balloon.
+    """
+    areas = tuple(
+        text_area(image, block, block_colors.background)
+        for block, block_colors in zip(blocks, colors, strict=True)
+    )
     rendered = image.copy()
     draw = ImageDraw.Draw(rendered)
-    for block, block_colors, translation in zip(blocks, colors, translations, strict=True):
+    for block, block_colors, translation, area in zip(
+        blocks, colors, translations, areas, strict=True
+    ):
         text = translation.upper() if block.is_uppercase else translation
-        area = text_area(image, block, block_colors.background)
         fitted = fit_text(
             text, area, max_font_size=round(block.line_height * FONT_SIZE_PER_LINE_HEIGHT)
         )
         _draw_centered(draw, area, fitted, block_colors.text)
-    return rendered
+    return RenderedPage(image=rendered, text_areas=areas)
 
 
 def text_area(image: Image.Image, block: TextBlock, background: Color) -> Box:
@@ -70,19 +90,16 @@ def text_area(image: Image.Image, block: TextBlock, background: Color) -> Box:
         min(image.width, right + margin),
         min(image.height, bottom + margin),
     )
-    crop = image.crop(window).convert("RGB")
+    crop = np.asarray(image.crop(window).convert("RGB"))
     seed = ((left + right) // 2 - window[0], (top + bottom) // 2 - window[1])
-    if crop.getpixel(seed) != background:
-        crop.putpixel(seed, background)
-    ImageDraw.floodfill(crop, seed, FLOOD_MARKER, thresh=FLOOD_THRESHOLD)
-    flooded = np.all(np.asarray(crop) == np.array(FLOOD_MARKER), axis=2)
+    flooded = flood_from(crop, seed, background)
     rows = np.flatnonzero(flooded.any(axis=1))
     columns = np.flatnonzero(flooded.any(axis=0))
     touches_edge = (
         rows[0] == 0
         or columns[0] == 0
-        or rows[-1] == crop.height - 1
-        or columns[-1] == crop.width - 1
+        or rows[-1] == crop.shape[0] - 1
+        or columns[-1] == crop.shape[1] - 1
     )
     if touches_edge:
         return _grown(block.box, OPEN_AREA_PADDING_RATIO, image.size)
@@ -99,6 +116,22 @@ def text_area(image: Image.Image, block: TextBlock, background: Color) -> Box:
         max(inner[2], right),
         max(inner[3], bottom),
     )
+
+
+def flood_from(pixels: np.ndarray, seed: tuple[int, int], background: Color) -> np.ndarray:
+    """Mask of the pixels connected to `seed` (4 neighbors) whose color is close to `background`.
+
+    Same rule as Pillow's `ImageDraw.floodfill` with a threshold, but done by
+    OpenCV: the Python flood took most of the rendering time on long strips.
+    The seed always counts as background (it may sit on a leftover of a letter).
+    """
+    distance = np.abs(pixels.astype(np.int16) - np.array(background, dtype=np.int16)).sum(axis=2)
+    similar = (distance <= FLOOD_THRESHOLD).astype(np.uint8)
+    similar[seed[1], seed[0]] = 1
+    # OpenCV needs a mask two pixels larger than the image.
+    mask = np.zeros((similar.shape[0] + 2, similar.shape[1] + 2), dtype=np.uint8)
+    cv2.floodFill(similar, mask, seed, FLOODED, loDiff=0, upDiff=0, flags=4)
+    return similar == FLOODED
 
 
 def fit_text(text: str, area: Box, max_font_size: int) -> FittedText:
