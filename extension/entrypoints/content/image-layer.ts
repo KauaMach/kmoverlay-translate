@@ -1,6 +1,7 @@
 import tokensCss from '@/assets/styles/tokens.css?inline';
 import { createImageOverlay, type ImageOverlay, type ImageOverlayCallbacks } from '@/components/image-overlay';
 import layerCss from './image-layer.css?inline';
+import { ensureOverlayFonts } from './overlay-fonts';
 
 /** Above page content, below the browser's own UI (the maximum z-index is 2147483647). */
 const LAYER_Z_INDEX = 2147483000;
@@ -36,6 +37,7 @@ export interface ImageLayer {
 
 /** Creates the layer; the caller appends `host` to the page and keeps it placed over the image. */
 export function createImageLayer(callbacks: ImageOverlayCallbacks): ImageLayer {
+  ensureOverlayFonts();
   const host = document.createElement('div');
   host.style.cssText = HOST_STYLE;
   const root = host.attachShadow({ mode: 'open' });

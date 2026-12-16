@@ -209,8 +209,8 @@ uv run python benchmarks/compare_translators.py --models gemma3:4b qwen3:4b
 extension/entrypoints/   # background, popup, opções e content script (registrado só nos sites ligados)
 extension/components/    # controles e componentes de página (shadow DOM)
 extension/utils/         # configurações, mensagens, status do servidor, helpers de DOM
-extension/assets/        # tokens visuais (CSS) e ícone em SVG
-extension/public/        # ícones PNG e fontes embutidas (OFL)
+extension/assets/        # tokens visuais (CSS), fontes embutidas e ícone em SVG
+extension/public/        # ícones PNG e licenças das fontes (OFL)
 extension/tests/         # testes Vitest
 server/src/kmoverlay_server/  # API (api/), pipelines (pipeline/), leitor de demonstração (demo/), CLI
 server/tests/            # testes pytest

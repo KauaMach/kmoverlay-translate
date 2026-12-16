@@ -1,4 +1,4 @@
-/* Fonts are bundled (OFL, see public/fonts) so extension pages work offline
+/* Fonts are bundled (OFL, licenses in public/fonts) so extension pages work offline
    and never call an external font service. Unique family names avoid clashing
    with fonts a user may have installed. */
 @font-face {
@@ -6,7 +6,7 @@
   font-style: normal;
   font-weight: 400 600;
   font-display: swap;
-  src: url('/fonts/inter-latin.woff2') format('woff2');
+  src: url('../fonts/inter-latin.woff2') format('woff2');
 }
 
 @font-face {
@@ -14,7 +14,7 @@
   font-style: normal;
   font-weight: 500 700;
   font-display: swap;
-  src: url('/fonts/space-grotesk-latin.woff2') format('woff2');
+  src: url('../fonts/space-grotesk-latin.woff2') format('woff2');
 }
 
 *,
