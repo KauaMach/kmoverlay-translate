@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { MIN_IMAGE_SIDE_PX, isLargeEnough, translatableImageUrl } from '@/entrypoints/content/image-candidates';
 import { STRIP_MAX_GAP_PX, continuesStrip } from '@/entrypoints/content/strip-neighbors';
@@ -6,6 +6,8 @@ import { TranslationQueue } from '@/entrypoints/content/translation-queue';
 import {
   CONNECTION_LOST_REASON,
   INVALID_ANSWER_REASON,
+  KEEP_ALIVE_INTERVAL_MS,
+  MAX_RECONNECTIONS,
   startTranslation,
 } from '@/entrypoints/content/translation-port';
 import type { TranslateImageRequest } from '@/utils/messages';
@@ -79,7 +81,7 @@ describe('startTranslation', () => {
     close(): void;
   }
 
-  function fakePort(): FakePort {
+  function createPort(): FakePort & { port: unknown } {
     const messageListeners: Array<(message: unknown) => void> = [];
     const disconnectListeners: Array<() => void> = [];
     const port = {
@@ -89,8 +91,8 @@ describe('startTranslation', () => {
       onMessage: { addListener: (listener: (message: unknown) => void) => messageListeners.push(listener) },
       onDisconnect: { addListener: (listener: () => void) => disconnectListeners.push(listener) },
     };
-    vi.spyOn(fakeBrowser.runtime, 'connect').mockReturnValue(port as never);
     return {
+      port,
       postMessage: port.postMessage,
       disconnect: port.disconnect,
       answer: (message) => messageListeners.forEach((listener) => listener(message)),
@@ -98,9 +100,28 @@ describe('startTranslation', () => {
     };
   }
 
+  /** Every `runtime.connect` gets the next port of the list. */
+  function fakePorts(count: number): FakePort[] {
+    const ports = Array.from({ length: count }, createPort);
+    const connect = vi.spyOn(fakeBrowser.runtime, 'connect');
+    for (const { port } of ports) {
+      connect.mockReturnValueOnce(port as never);
+    }
+    return ports;
+  }
+
+  function fakePort(): FakePort {
+    const [port] = fakePorts(1);
+    return port!;
+  }
+
   beforeEach(() => {
     fakeBrowser.reset();
     vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('sends the request and reports the answer once', () => {
@@ -116,13 +137,50 @@ describe('startTranslation', () => {
     expect(onResult).toHaveBeenCalledWith({ state: 'translated', imageDataUrls: ['data:image/webp;base64,AA'] });
   });
 
-  it('reports a lost connection and an invalid answer as errors', () => {
-    const lost = fakePort();
-    const onLost = vi.fn();
-    startTranslation(REQUEST, onLost);
-    lost.close();
-    expect(onLost).toHaveBeenCalledWith({ state: 'error', reason: CONNECTION_LOST_REASON });
+  it('asks again on a new port when the background stops, then gives up', () => {
+    const ports = fakePorts(MAX_RECONNECTIONS + 1);
+    const onResult = vi.fn();
 
+    startTranslation(REQUEST, onResult);
+    for (const port of ports.slice(0, -1)) {
+      port.close();
+      expect(onResult).not.toHaveBeenCalled();
+    }
+    ports.at(-1)?.close();
+
+    expect(ports.map((port) => port.postMessage.mock.calls[0]?.[0])).toEqual(ports.map(() => REQUEST));
+    expect(onResult).toHaveBeenCalledExactlyOnceWith({ state: 'error', reason: CONNECTION_LOST_REASON });
+  });
+
+  it('gets the answer on the port opened after a lost connection', () => {
+    const [first, second] = fakePorts(2);
+    const onResult = vi.fn();
+
+    startTranslation(REQUEST, onResult);
+    first?.close();
+    second?.answer({ state: 'translated', imageDataUrls: ['x'] });
+
+    expect(onResult).toHaveBeenCalledExactlyOnceWith({ state: 'translated', imageDataUrls: ['x'] });
+  });
+
+  it('keeps the background awake while it waits, and stops once answered', () => {
+    vi.useFakeTimers();
+    const port = fakePort();
+
+    startTranslation(REQUEST, vi.fn());
+    vi.advanceTimersByTime(KEEP_ALIVE_INTERVAL_MS * 2);
+    expect(port.postMessage.mock.calls.map(([message]) => message)).toEqual([
+      REQUEST,
+      { type: 'keep-alive' },
+      { type: 'keep-alive' },
+    ]);
+
+    port.answer({ state: 'error', reason: 'Servidor não encontrado.' });
+    vi.advanceTimersByTime(KEEP_ALIVE_INTERVAL_MS * 2);
+    expect(port.postMessage).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports an invalid answer as an error', () => {
     const invalid = fakePort();
     const onInvalid = vi.fn();
     startTranslation(REQUEST, onInvalid);

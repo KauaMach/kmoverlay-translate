@@ -14,6 +14,13 @@ export type BackgroundRequest = { type: 'check-server' } | QueueChangedMessage;
 /** Name of the port a content script opens to translate one image; disconnecting it cancels the work. */
 export const TRANSLATE_PORT_NAME = 'translate-image';
 
+/**
+ * Sent by the content script on a translation port while it waits. Browsers
+ * stop an idle background after about 30 seconds (Firefox event pages, Chrome
+ * service workers) even with a download open; a message on the port counts as activity.
+ */
+export const KEEP_ALIVE_MESSAGE = { type: 'keep-alive' } as const;
+
 /** Most images in one request: a few strip slices plus one context slice on each side. */
 export const MAX_IMAGES_PER_REQUEST = 5;
 
@@ -72,6 +79,11 @@ export function isBackgroundRequest(message: unknown): message is BackgroundRequ
     return false;
   }
   return message.type === 'check-server' || (message.type === 'queue-changed' && isCount(message.pending));
+}
+
+/** True for the keep-alive messages of a translation port. */
+export function isKeepAliveMessage(value: unknown): boolean {
+  return isRecord(value) && value.type === KEEP_ALIVE_MESSAGE.type;
 }
 
 /** Type guard for the request a content script sends on a translation port. */

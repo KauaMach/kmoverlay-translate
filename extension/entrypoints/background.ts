@@ -4,6 +4,7 @@ import { injectIntoOpenTabs, syncContentScriptRegistration } from '@/utils/conte
 import {
   TRANSLATE_PORT_NAME,
   isBackgroundRequest,
+  isKeepAliveMessage,
   isTranslateImageRequest,
   sendToContentScript,
   type TranslateImageResult,
@@ -90,18 +91,29 @@ async function retryFailedImages(): Promise<void> {
   );
 }
 
-/** Translates the image a content script asks for; closing the port cancels the work. */
-function handleTranslationPort(port: Browser.runtime.Port): void {
+/**
+ * Translates the one image request a content script sends on the port; closing
+ * the port cancels the work. Exported for the tests.
+ */
+export function handleTranslationPort(port: Browser.runtime.Port): void {
   if (port.name !== TRANSLATE_PORT_NAME) {
     return;
   }
   const controller = new AbortController();
+  let started = false;
   port.onDisconnect.addListener(() => controller.abort());
   port.onMessage.addListener((message: unknown) => {
-    if (!isTranslateImageRequest(message)) {
+    if (isKeepAliveMessage(message)) {
+      // Receiving it is the point: the browser does not stop a background that gets messages.
+      return;
+    }
+    if (started || !isTranslateImageRequest(message)) {
+      // `disconnect` does not fire this side's own onDisconnect, so the work is cancelled here.
+      controller.abort();
       port.disconnect();
       return;
     }
+    started = true;
     // The page that opened the port shows the images: its origin is their Referer.
     translateImage(message, { signal: controller.signal, pageUrl: port.sender?.url }).then(
       (result) => answerPort(port, controller.signal, result),

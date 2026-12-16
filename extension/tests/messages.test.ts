@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { handleCommand, TOGGLE_ORIGINAL_COMMAND, TOGGLE_SITE_COMMAND } from '@/entrypoints/background';
 import {
+  KEEP_ALIVE_MESSAGE,
   isBackgroundRequest,
   isContentRequest,
+  isKeepAliveMessage,
   isTranslateImageRequest,
   isTranslateImageResult,
   reportQueueSize,
@@ -30,6 +32,12 @@ describe('message guards', () => {
     expect(isPageStatus(PAGE_STATUS)).toBe(true);
     expect(isPageStatus({ ...PAGE_STATUS, totalImages: -1 })).toBe(false);
     expect(isPageStatus({ translatedImages: 1 })).toBe(false);
+  });
+
+  it('tells keep-alive messages apart from requests', () => {
+    expect(isKeepAliveMessage(KEEP_ALIVE_MESSAGE)).toBe(true);
+    expect(isKeepAliveMessage({ type: 'check-server' })).toBe(false);
+    expect(isKeepAliveMessage('keep-alive')).toBe(false);
   });
 });
 
