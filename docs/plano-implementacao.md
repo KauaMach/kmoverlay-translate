@@ -70,8 +70,8 @@ kmoverlay-translate/
 │   ├── entrypoints/               # background, popup, options (content script na Fase 3)
 │   ├── components/                # overlay da imagem, menu do celular, controles
 │   ├── utils/                     # configurações, mensagens, status do servidor
-│   ├── assets/                    # tokens visuais, ícone
-│   ├── public/                    # ícones PNG e fontes (OFL)
+│   ├── assets/                    # tokens visuais, fontes, ícone
+│   ├── public/                    # ícones PNG e licenças das fontes (OFL)
 │   └── tests/
 ├── server/                        # Python 3.12, FastAPI, uv
 │   ├── src/kmoverlay_server/
@@ -206,7 +206,9 @@ A UI da extensão foi desenhada no canvas "KMOverlay Translate — UX/UI" e impl
 **Andamento (22/11/2026):**
 - Feito (no esqueleto da Fase 0): content script registrado por site, fila por proximidade, camadas sobre as imagens, Alt+T, badge e progresso no popup.
 - Feito: cache no IndexedDB (200 MB, descarte LRU; metadados separados das imagens para o descarte não carregar imagens). Uma página guardada aparece sem chamar o servidor quando ele tem a mesma versão do pipeline, e também com o servidor desligado. A seção Cache das opções mostra tamanho e número de páginas.
-- Falta: imagens de fundo via CSS, SVG e `<canvas>`; agrupamento das tiras de webtoon; fontes do design dentro das camadas; testes nos sites nomeados.
+- Feito: tiras de webtoon. Fatias encostadas na mesma coluna vão juntas (até 3 por pedido) com a fatia anterior e a seguinte como contexto; o servidor junta, traduz e divide de volta. Um balão cortado entre dois pedidos aparece inteiro nos dois, e o servidor reaproveita a primeira tradução de cada fala, para as duas metades coincidirem. Conferido com o servidor real numa página cortada no meio de um balão.
+- Feito: fontes do design nas camadas. Os bytes vão embutidos no content script e são registrados com `FontFace`, sem URL da extensão (que deixaria qualquer site detectá-la) e sem esbarrar na CSP do site.
+- Falta: imagens de fundo via CSS, SVG e `<canvas>`; testes nos sites nomeados.
 
 ### Fase 4: texto da página (fecha o MVP)
 
