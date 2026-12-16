@@ -5,10 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from statistics import median
 
-from kmoverlay_server.pipeline.page_pipeline import ReadingDirection
-
-Box = tuple[int, int, int, int]
-"""Left, top, right, bottom, in pixels of the image."""
+from kmoverlay_server.pipeline.page_pipeline import Box, ReadingDirection
 
 # Two lines belong to the same balloon when the gap between them is at most
 # this fraction of the smaller line height...

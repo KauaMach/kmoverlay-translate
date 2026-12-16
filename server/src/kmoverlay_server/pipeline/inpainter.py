@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image, ImageFilter
 
-from kmoverlay_server.pipeline.text_blocks import Box, TextBlock
+from kmoverlay_server.pipeline.text_blocks import Box, TextBlock, union_box
 
 Color = tuple[int, int, int]
 
@@ -44,6 +44,11 @@ def erase_text(
         line_colors = [_erase_line(erased, line.box) for line in block.lines]
         colors.append(line_colors[0])
     return erased, colors
+
+
+def erased_area(block: TextBlock, size: tuple[int, int]) -> Box:
+    """The part of an image of `size` that `erase_text` may change for `block`."""
+    return union_box([_padded(line.box, LINE_PADDING, size) for line in block.lines])
 
 
 def _erase_line(image: Image.Image, box: Box) -> BlockColors:

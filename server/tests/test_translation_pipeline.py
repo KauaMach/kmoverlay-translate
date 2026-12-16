@@ -112,6 +112,38 @@ def test_strip_slices_are_joined_and_split_back() -> None:
     assert all(result.image is not None and result.image.size == (200, 100) for result in results)
 
 
+def test_changed_areas_cover_each_balloon() -> None:
+    lines = [TextLine((10, 10, 110, 34), "HELLO", 0.99)]
+    page = Image.new("RGB", (200, 100), "white")
+
+    [result] = translate_pages(
+        TranslationPipeline(FixedReader(lines), NumberingTranslator()), [page], LTR
+    )
+
+    [(left, top, right, bottom)] = result.changed_areas
+    assert left <= 10 and top <= 10 and right >= 110 and bottom >= 34
+
+
+def test_a_balloon_cut_between_slices_changes_both() -> None:
+    # The balloon spans y 80-120 of the joined strip: 80-100 of slice 1 and 0-20 of slice 2.
+    lines = [
+        TextLine((10, 80, 150, 100), "CUT IN", 0.99),
+        TextLine((10, 100, 150, 120), "HALF", 0.99),
+    ]
+    slices = [Image.new("RGB", (200, 100), "white"), Image.new("RGB", (200, 100), "white")]
+
+    first, second = translate_pages(
+        TranslationPipeline(FixedReader(lines), NumberingTranslator()),
+        slices,
+        PipelineOptions("en", "pt-BR", "strip", True),
+    )
+
+    [(_, _, _, first_bottom)] = first.changed_areas
+    [(_, second_top, _, _)] = second.changed_areas
+    assert first_bottom == 100
+    assert second_top == 0
+
+
 def test_pages_without_text_do_not_call_the_translator() -> None:
     translator = NumberingTranslator()
 

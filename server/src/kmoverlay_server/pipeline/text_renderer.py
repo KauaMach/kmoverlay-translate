@@ -1,5 +1,6 @@
 """Writes the translated text inside the balloon, as large as it fits."""
 
+import math
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -36,6 +37,8 @@ class RenderedPage:
 
     image: Image.Image
     text_areas: tuple[Box, ...]
+    inked_boxes: tuple[Box, ...]
+    """Where each translation was drawn; a text too long for its area goes past it."""
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,7 @@ def render_translations(
     )
     rendered = image.copy()
     draw = ImageDraw.Draw(rendered)
+    inked_boxes = []
     for block, block_colors, translation, area in zip(
         blocks, colors, translations, areas, strict=True
     ):
@@ -70,8 +74,8 @@ def render_translations(
         fitted = fit_text(
             text, area, max_font_size=round(block.line_height * FONT_SIZE_PER_LINE_HEIGHT)
         )
-        _draw_centered(draw, area, fitted, block_colors.text)
-    return RenderedPage(image=rendered, text_areas=areas)
+        inked_boxes.append(_draw_centered(draw, area, fitted, block_colors.text))
+    return RenderedPage(image=rendered, text_areas=areas, inked_boxes=tuple(inked_boxes))
 
 
 def text_area(image: Image.Image, block: TextBlock, background: Color) -> Box:
@@ -179,19 +183,20 @@ def _text_height(font: ImageFont.FreeTypeFont, line_count: int) -> float:
     return line_count * line_height + (line_count - 1) * line_height * LINE_SPACING_RATIO
 
 
-def _draw_centered(draw: ImageDraw.ImageDraw, area: Box, fitted: FittedText, color: Color) -> None:
+def _draw_centered(draw: ImageDraw.ImageDraw, area: Box, fitted: FittedText, color: Color) -> Box:
+    """Draws the lines centered in `area` and returns the box they cover."""
     font = load_font(fitted.font_size)
     ascent, descent = font.getmetrics()
     center = ((area[0] + area[2]) / 2, (area[1] + area[3]) / 2)
+    text = "\n".join(fitted.lines)
+    spacing = round((ascent + descent) * LINE_SPACING_RATIO)
     draw.multiline_text(
-        center,
-        "\n".join(fitted.lines),
-        fill=color,
-        font=font,
-        anchor="mm",
-        align="center",
-        spacing=round((ascent + descent) * LINE_SPACING_RATIO),
+        center, text, fill=color, font=font, anchor="mm", align="center", spacing=spacing
     )
+    left, top, right, bottom = draw.multiline_textbbox(
+        center, text, font=font, anchor="mm", align="center", spacing=spacing
+    )
+    return (math.floor(left), math.floor(top), math.ceil(right), math.ceil(bottom))
 
 
 def _shrunk(box: Box, ratio: float) -> Box:

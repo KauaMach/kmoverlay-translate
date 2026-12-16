@@ -111,6 +111,28 @@ def test_translate_can_return_only_the_regions(
     assert result["regions"][0]["polygon"][2] == [200, MIN_BANNER_HEIGHT]
 
 
+def test_patches_hold_only_the_changed_parts(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    response = translate(
+        client, auth_headers, [png_bytes(200, 300)], {**OPTIONS, "output": "patches"}
+    )
+
+    [result] = response.json()["results"]
+    assert (result["width"], result["height"]) == (200, 300)
+    assert result["image_webp_base64"] is None
+    # The demo changes the banner and the three other sides of the border.
+    assert len(result["patches"]) == 4
+    banner = result["patches"][0]
+    assert (banner["x"], banner["y"], banner["width"]) == (0, 0, 200)
+    for patch in result["patches"]:
+        picture = Image.open(io.BytesIO(base64.b64decode(patch["image_webp_base64"])))
+        assert picture.size == (patch["width"], patch["height"])
+        assert patch["x"] + patch["width"] <= 200 and patch["y"] + patch["height"] <= 300
+    pixel = Image.open(io.BytesIO(base64.b64decode(banner["image_webp_base64"]))).getpixel((100, 5))
+    assert pixel[:3] == ACCENT_COLOR
+
+
 def test_strip_slices_keep_their_order(client: TestClient, auth_headers: dict[str, str]) -> None:
     slices = [png_bytes(200, 300, (250, 250, 250)), png_bytes(200, 400, (10, 10, 10))]
 

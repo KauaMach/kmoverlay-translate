@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from PIL import Image, ImageDraw, ImageFont
 
 from kmoverlay_server.pipeline.page_pipeline import (
+    Box,
     PageResult,
     PipelineOptions,
     TranslatedRegion,
@@ -85,8 +86,22 @@ class DemoPipeline:
         draw.text(
             (TEXT_PADDING, banner_height / 2), BANNER_TEXT, fill=TEXT_COLOR, font=font, anchor="lm"
         )
-        return PageResult(image=marked, regions=(region,))
+        return PageResult(
+            image=marked,
+            regions=(region,),
+            changed_areas=_marked_areas(marked.width, marked.height, banner_height),
+        )
 
 
 def _banner_height(image_height: int) -> int:
     return max(MIN_BANNER_HEIGHT, min(MAX_BANNER_HEIGHT, round(image_height * BANNER_HEIGHT_RATIO)))
+
+
+def _marked_areas(width: int, height: int, banner_height: int) -> tuple[Box, ...]:
+    """The banner on top and the three other sides of the border."""
+    return (
+        (0, 0, width, banner_height),
+        (0, 0, BORDER_WIDTH, height),
+        (width - BORDER_WIDTH, 0, width, height),
+        (0, height - BORDER_WIDTH, width, height),
+    )

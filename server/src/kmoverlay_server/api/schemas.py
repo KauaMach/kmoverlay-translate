@@ -12,6 +12,10 @@ MAX_SERIES_ID_LENGTH = 200
 Sha256 = Annotated[str, StringConstraints(pattern=SHA256_PATTERN)]
 """Lowercase hexadecimal SHA-256 digest of the original image bytes."""
 
+Output = Literal["image", "patches", "regions"]
+"""`image`: the whole translated picture; `patches`: only the parts that changed;
+`regions`: only the text, nothing drawn."""
+
 
 class TranslateOptions(BaseModel):
     """Options of `POST /v1/translate` and `POST /v1/lookup`."""
@@ -21,7 +25,7 @@ class TranslateOptions(BaseModel):
     source_lang: SourceLanguage
     target_lang: TargetLanguage
     reading_direction: Literal["ltr", "rtl", "strip"] = "ltr"
-    output: Literal["image", "regions"] = "image"
+    output: Output = "image"
     # Only orders the work; it never changes the result, so it is left out of cache keys.
     priority: Literal["visible", "prefetch"] = "visible"
     series_id: str | None = Field(default=None, max_length=MAX_SERIES_ID_LENGTH)
@@ -39,12 +43,26 @@ class Region(BaseModel):
     translated_text: str
 
 
+class Patch(BaseModel):
+    """A translated part of an image, drawn over the original at (`x`, `y`)."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+    image_webp_base64: str
+
+
 class ImageResult(BaseModel):
     """Result for one image, in the order the images were sent."""
 
     image_sha256: str
+    width: int
+    height: int
+    """Size of the original image: the unit of the polygons and patches."""
     image_webp_base64: str | None = None
     regions: list[Region]
+    patches: list[Patch] = Field(default_factory=list)
 
 
 class TranslateResponse(BaseModel):

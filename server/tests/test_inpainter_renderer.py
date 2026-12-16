@@ -1,7 +1,7 @@
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from kmoverlay_server.pipeline.inpainter import erase_text
+from kmoverlay_server.pipeline.inpainter import erase_text, erased_area
 from kmoverlay_server.pipeline.text_blocks import TextBlock, TextLine
 from kmoverlay_server.pipeline.text_renderer import (
     MIN_FONT_SIZE,
@@ -115,3 +115,32 @@ def test_the_flood_follows_pillow_rules() -> None:
     assert flooded[:, :10].sum() == 20 * 10 - 1
     assert not flooded[:, 10:].any()
     assert flooded[5, 5]
+
+
+def changed_box(before: Image.Image, after: Image.Image) -> tuple[int, int, int, int]:
+    """Smallest box with every pixel that differs between two images."""
+    different = (np.asarray(before) != np.asarray(after)).any(axis=2)
+    rows = np.flatnonzero(different.any(axis=1))
+    columns = np.flatnonzero(different.any(axis=0))
+    return (int(columns[0]), int(rows[0]), int(columns[-1]) + 1, int(rows[-1]) + 1)
+
+
+def inside(inner: tuple[int, int, int, int], outer: tuple[int, int, int, int]) -> bool:
+    return (
+        inner[0] >= outer[0]
+        and inner[1] >= outer[1]
+        and inner[2] <= outer[2]
+        and inner[3] <= outer[3]
+    )
+
+
+def test_the_erased_and_inked_boxes_hold_every_changed_pixel() -> None:
+    image, block = balloon_page()
+    erased, colors = erase_text(image, [block])
+
+    # A long text overflows its area; the inked box must follow it.
+    rendered = render_translations(erased, [block], colors, ["PALAVRA " * 30])
+
+    assert inside(changed_box(image, erased), erased_area(block, image.size))
+    [inked] = rendered.inked_boxes
+    assert inside(changed_box(erased, rendered.image), inked)

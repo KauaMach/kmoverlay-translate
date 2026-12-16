@@ -6,10 +6,16 @@ from dataclasses import dataclass, replace
 
 from PIL import Image
 
-from kmoverlay_server.pipeline.inpainter import erase_text
+from kmoverlay_server.pipeline.inpainter import erase_text, erased_area
 from kmoverlay_server.pipeline.ocr_readers import TextReader
 from kmoverlay_server.pipeline.page_pipeline import PageResult, PipelineOptions, TranslatedRegion
-from kmoverlay_server.pipeline.text_blocks import Box, TextBlock, group_lines, is_story_text
+from kmoverlay_server.pipeline.text_blocks import (
+    Box,
+    TextBlock,
+    group_lines,
+    is_story_text,
+    union_box,
+)
 from kmoverlay_server.pipeline.text_renderer import render_translations
 from kmoverlay_server.pipeline.translators import TranslationRequest, Translator, TranslatorError
 from kmoverlay_server.result_cache import MemoryResultCache
@@ -148,9 +154,12 @@ def _page_result(
     if not render_image:
         return PageResult(image=None, regions=regions)
     erased, colors = erase_text(image, blocks)
-    return PageResult(
-        image=render_translations(erased, blocks, colors, translations).image, regions=regions
+    rendered = render_translations(erased, blocks, colors, translations)
+    changed_areas = tuple(
+        union_box([erased_area(block, image.size), inked])
+        for block, inked in zip(blocks, rendered.inked_boxes, strict=True)
     )
+    return PageResult(image=rendered.image, regions=regions, changed_areas=changed_areas)
 
 
 def _polygon(box: Box) -> tuple[tuple[int, int], ...]:
@@ -172,7 +181,11 @@ def _stack(images: Sequence[Image.Image]) -> Image.Image:
 
 
 def _split(result: PageResult, heights: Sequence[int]) -> list[PageResult]:
-    """Cuts a joined result back into slices; a region belongs to the slice of its center."""
+    """Cuts a joined result back into slices.
+
+    A region belongs to the slice of its center; a changed area is shared by
+    every slice it crosses, so a balloon cut between two slices changes both.
+    """
     pieces = []
     top = 0
     for height in heights:
@@ -191,7 +204,12 @@ def _split(result: PageResult, heights: Sequence[int]) -> list[PageResult]:
             if result.image is None
             else result.image.crop((0, top, result.image.width, bottom))
         )
-        pieces.append(PageResult(image=image, regions=regions))
+        changed_areas = tuple(
+            (left, max(area_top, top) - top, right, min(area_bottom, bottom) - top)
+            for left, area_top, right, area_bottom in result.changed_areas
+            if area_top < bottom and area_bottom > top
+        )
+        pieces.append(PageResult(image=image, regions=regions, changed_areas=changed_areas))
         top = bottom
     return pieces
 

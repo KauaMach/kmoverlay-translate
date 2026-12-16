@@ -8,6 +8,8 @@ from PIL import Image
 
 ReadingDirection = Literal["ltr", "rtl", "strip"]
 Point = tuple[int, int]
+Box = tuple[int, int, int, int]
+"""Left, top, right, bottom, in pixels of the image."""
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,8 @@ class PageResult:
 
     image: Image.Image | None
     regions: tuple[TranslatedRegion, ...]
+    changed_areas: tuple[Box, ...] = ()
+    """Where `image` differs from the original; the rest of it is untouched."""
 
 
 class PagePipeline[Work](Protocol):

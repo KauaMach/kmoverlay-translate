@@ -15,6 +15,7 @@ from kmoverlay_server.api.auth import create_token_dependency
 from kmoverlay_server.api.errors import INVALID_REQUEST_CODE, ApiError
 from kmoverlay_server.api.images import (
     UploadedImage,
+    encode_patch_webp_base64,
     encode_webp_base64,
     read_uploaded_image,
 )
@@ -22,6 +23,8 @@ from kmoverlay_server.api.schemas import (
     HealthResponse,
     ImageResult,
     LookupRequest,
+    Output,
+    Patch,
     Region,
     TranslateOptions,
     TranslateResponse,
@@ -49,6 +52,8 @@ NOT_CACHED_CODE = "not-cached"
 NOT_CACHED_MESSAGE = "Estas imagens ainda não foram traduzidas com estas opções."
 INVALID_OPTIONS_MESSAGE = "As opções não seguem o contrato da API."
 MILLISECONDS_PER_SECOND = 1000
+# Pixels kept around each changed area, so the smoothed edges of the letters are not cut.
+PATCH_MARGIN = 2
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +189,14 @@ async def run_stages(
     work = await timed(timings, "read", pipeline.read, images, pipeline_options)
     work = await timed(timings, "translate", pipeline.translate_text, work, pipeline_options)
     return await timed(
-        timings, "render", render_results, pipeline, work, uploaded, pipeline_options
+        timings,
+        "render",
+        render_results,
+        pipeline,
+        work,
+        uploaded,
+        pipeline_options,
+        options.output,
     )
 
 
@@ -203,11 +215,12 @@ def render_results(
     work: Any,
     uploaded: Sequence[UploadedImage],
     options: PipelineOptions,
+    output: Output,
 ) -> list[ImageResult]:
     """Writes the translations and encodes the results in the format of the contract."""
     page_results = pipeline.render(work, options)
     return [
-        to_image_result(image.sha256, result)
+        to_image_result(image, result, output)
         for image, result in zip(uploaded, page_results, strict=True)
     ]
 
@@ -234,15 +247,18 @@ def to_pipeline_options(options: TranslateOptions) -> PipelineOptions:
         source_language=options.source_lang,
         target_language=options.target_lang,
         reading_direction=options.reading_direction,
-        render_image=options.output == "image",
+        render_image=options.output != "regions",
     )
 
 
-def to_image_result(image_sha256: str, result: PageResult) -> ImageResult:
+def to_image_result(image: UploadedImage, result: PageResult, output: Output) -> ImageResult:
     """Converts a pipeline result into the response format."""
+    whole = output == "image" and result.image is not None
     return ImageResult(
-        image_sha256=image_sha256,
-        image_webp_base64=None if result.image is None else encode_webp_base64(result.image),
+        image_sha256=image.sha256,
+        width=image.image.width,
+        height=image.image.height,
+        image_webp_base64=encode_webp_base64(result.image) if whole else None,
         regions=[
             Region(
                 polygon=list(region.polygon),
@@ -251,4 +267,31 @@ def to_image_result(image_sha256: str, result: PageResult) -> ImageResult:
             )
             for region in result.regions
         ],
+        patches=to_patches(result) if output == "patches" else [],
     )
+
+
+def to_patches(result: PageResult) -> list[Patch]:
+    """Crops each changed area (with a small margin) out of the translated picture."""
+    if result.image is None:
+        return []
+    patches = []
+    for area in result.changed_areas:
+        left = max(0, area[0] - PATCH_MARGIN)
+        top = max(0, area[1] - PATCH_MARGIN)
+        right = min(result.image.width, area[2] + PATCH_MARGIN)
+        bottom = min(result.image.height, area[3] + PATCH_MARGIN)
+        if right <= left or bottom <= top:
+            continue
+        patches.append(
+            Patch(
+                x=left,
+                y=top,
+                width=right - left,
+                height=bottom - top,
+                image_webp_base64=encode_patch_webp_base64(
+                    result.image.crop((left, top, right, bottom))
+                ),
+            )
+        )
+    return patches
