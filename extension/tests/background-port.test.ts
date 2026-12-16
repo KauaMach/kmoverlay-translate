@@ -18,7 +18,7 @@ const REQUEST: TranslateImageRequest = {
   targetLanguage: 'pt-BR',
   priority: 'visible',
 };
-const RESULT: TranslateImageResult = { state: 'translated', imageDataUrls: ['data:image/webp;base64,AA'] };
+const RESULT: TranslateImageResult = { state: 'translated', images: [{ width: 800, height: 1200, patches: [] }] };
 
 interface PortHarness {
   port: Browser.runtime.Port;

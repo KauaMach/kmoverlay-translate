@@ -8,6 +8,7 @@ import {
   isKeepAliveMessage,
   isTranslateImageRequest,
   isTranslateImageResult,
+  isTranslatedImage,
   reportQueueSize,
   isPageStatus,
   requestPageStatus,
@@ -131,9 +132,20 @@ describe('content and translation messages', () => {
     };
     expect(isTranslateImageRequest(request)).toBe(true);
     expect(isTranslateImageRequest({ ...request, sourceLanguage: 'auto' })).toBe(false);
-    expect(isTranslateImageResult({ state: 'translated', imageDataUrls: ['data:image/webp;base64,AA'] })).toBe(true);
+    const slice = (name: string, context: boolean) => ({ url: `https://leitor.exemplo/${name}.png`, context });
+    const strip = [slice('above', true), slice('first', false), slice('second', false), slice('below', true)];
+    expect(isTranslateImageRequest({ ...request, images: strip })).toBe(true);
+    // The server only takes context slices at the ends of the strip.
+    expect(isTranslateImageRequest({ ...request, images: [slice('first', false), slice('middle', true), slice('last', false)] })).toBe(false);
+
+    const patch = { x: 700, y: 0, width: 100, height: 50, dataUrl: 'data:image/webp;base64,AA' };
+    const page = { width: 800, height: 1200, patches: [patch] };
+    expect(isTranslateImageResult({ state: 'translated', images: [page, { ...page, patches: [] }] })).toBe(true);
     expect(isTranslateImageResult({ state: 'error', reason: 'x' })).toBe(true);
     expect(isTranslateImageResult({ state: 'translated' })).toBe(false);
+    expect(isTranslatedImage({ ...page, patches: [{ ...patch, x: 701 }] })).toBe(false);
+    expect(isTranslatedImage({ ...page, patches: [{ ...patch, dataUrl: 'https://tracker.exemplo/x.webp' }] })).toBe(false);
+    expect(isTranslatedImage({ ...page, width: 0 })).toBe(false);
   });
 
   it('reports the queue size, ignoring that the background does not answer', async () => {

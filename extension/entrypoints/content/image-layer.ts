@@ -1,5 +1,7 @@
 import tokensCss from '@/assets/styles/tokens.css?inline';
 import { createImageOverlay, type ImageOverlay, type ImageOverlayCallbacks } from '@/components/image-overlay';
+import { h } from '@/utils/dom';
+import type { TranslatedImage, TranslatedPatch } from '@/utils/messages';
 import layerCss from './image-layer.css?inline';
 import { ensureOverlayFonts } from './overlay-fonts';
 
@@ -24,12 +26,16 @@ const HOST_STYLE = [
   'display: none',
 ].join('; ');
 
-/** What the extension draws over one image: the translated picture and the status overlay. */
+/** What the extension draws over one image: the translated parts and the status overlay. */
 export interface ImageLayer {
   host: HTMLDivElement;
   overlay: ImageOverlay;
-  /** Shows the translated picture over the original, or the original when `null`. */
-  showImage(dataUrl: string | null): void;
+  /**
+   * Draws the translated parts over the original, or shows the original with
+   * `null`. Showing the same translation again costs nothing, so switching
+   * back from the original is instant.
+   */
+  showTranslation(image: TranslatedImage | null): void;
   /** Moves the layer over the image (viewport coordinates), or hides it with `null`. */
   place(rect: DOMRect | null): void;
   destroy(): void;
@@ -44,26 +50,26 @@ export function createImageLayer(callbacks: ImageOverlayCallbacks): ImageLayer {
 
   const style = document.createElement('style');
   style.textContent = `${tokensCss}\n${layerCss}`;
-  const translated = document.createElement('img');
-  translated.className = 'translated';
-  translated.alt = '';
-  translated.hidden = true;
+  const translation = h('div', { class: 'translation', hidden: true });
+  let drawn: TranslatedImage | null = null;
   const overlay = createImageOverlay(callbacks);
   overlay.host.style.position = 'absolute';
   overlay.host.style.inset = '0';
-  root.append(style, translated, overlay.host);
+  root.append(style, translation, overlay.host);
 
   return {
     host,
     overlay,
-    showImage(dataUrl) {
-      if (dataUrl === null) {
-        translated.hidden = true;
-        translated.removeAttribute('src');
-      } else {
-        translated.src = dataUrl;
-        translated.hidden = false;
+    showTranslation(image) {
+      if (image === null) {
+        translation.hidden = true;
+        return;
       }
+      if (image !== drawn) {
+        translation.replaceChildren(...image.patches.map((patch) => patchElement(patch, image)));
+        drawn = image;
+      }
+      translation.hidden = false;
     },
     place(rect) {
       if (rect === null) {
@@ -80,4 +86,21 @@ export function createImageLayer(callbacks: ImageOverlayCallbacks): ImageLayer {
       host.remove();
     },
   };
+}
+
+/**
+ * One translated part. Positions are fractions of the original image, so the
+ * part follows the image at any displayed size without redrawing.
+ */
+function patchElement(patch: TranslatedPatch, image: TranslatedImage): HTMLImageElement {
+  const element = h('img', { class: 'patch', src: patch.dataUrl, alt: '', decoding: 'async' });
+  element.style.left = percent(patch.x, image.width);
+  element.style.top = percent(patch.y, image.height);
+  element.style.width = percent(patch.width, image.width);
+  element.style.height = percent(patch.height, image.height);
+  return element;
+}
+
+function percent(part: number, whole: number): string {
+  return `${(part / whole) * 100}%`;
 }

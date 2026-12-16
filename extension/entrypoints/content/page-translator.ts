@@ -1,5 +1,5 @@
 import type { ImageOverlayState } from '@/components/image-overlay';
-import type { PageStatus, TranslateImageEntry, TranslateImageResult } from '@/utils/messages';
+import type { PageStatus, TranslatedImage, TranslateImageEntry, TranslateImageResult } from '@/utils/messages';
 import { getSite, type Settings } from '@/utils/settings';
 import type { SourceLanguage, TargetLanguage } from '@/utils/languages';
 import { isLargeEnough, translatableImageUrl } from './image-candidates';
@@ -41,7 +41,7 @@ interface TrackedImage {
   status: ImageStatus;
   near: boolean;
   visible: boolean;
-  translatedImage: string | null;
+  translation: TranslatedImage | null;
   /** Why the last translation failed, shown as the tooltip of the error pill. */
   errorReason: string | null;
   request: PendingRequest | null;
@@ -107,7 +107,7 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
     let pending = 0;
     for (const item of tracked.values()) {
       item.layer.overlay.setState(overlayState(item));
-      item.layer.showImage(item.status === 'translated' && !showingOriginal ? item.translatedImage : null);
+      item.layer.showTranslation(item.status === 'translated' && !showingOriginal ? item.translation : null);
       if (item.status === 'queued' || item.status === 'translating') {
         pending += 1;
       }
@@ -225,10 +225,10 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
         return;
       }
       member.request = null;
-      const image = result.state === 'translated' ? result.imageDataUrls[index] : undefined;
+      const image = result.state === 'translated' ? result.images[index] : undefined;
       if (image !== undefined) {
         member.status = 'translated';
-        member.translatedImage = image;
+        member.translation = image;
       } else {
         member.status = 'error';
         member.errorReason = result.state === 'error' ? result.reason : MISSING_IMAGE_REASON;
@@ -312,7 +312,7 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
       status: 'waiting',
       near: false,
       visible: false,
-      translatedImage: null,
+      translation: null,
       errorReason: null,
       request: null,
       removeListeners: () => {
@@ -437,7 +437,7 @@ export function createPageTranslator(host: string, dependencies: PageTranslatorD
     inFlight.clear();
     for (const item of tracked.values()) {
       item.request = null;
-      item.translatedImage = null;
+      item.translation = null;
       item.status = 'waiting';
       if (item.near) {
         enqueue(item);

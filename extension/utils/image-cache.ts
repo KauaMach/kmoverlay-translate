@@ -1,19 +1,22 @@
+import type { TranslatedImage } from './messages';
+
 /** IndexedDB database of translated pages, shared by the background (writes) and the options page. */
 export const IMAGE_CACHE_DATABASE_NAME = 'kmoverlay-image-cache';
 /** Translated pages kept in this browser; beyond this size the least recently used go first. */
 export const MAX_CACHE_BYTES = 200 * 1024 * 1024;
 
-const DATABASE_VERSION = 1;
+/** Version 2 keeps only the translated parts of each page; version 1 kept whole pictures. */
+const DATABASE_VERSION = 2;
 /** Small records (key, version, size, last use), read when deciding what to drop. */
 const ENTRIES_STORE = 'entries';
-/** The translated pictures, kept apart so the eviction never has to load them. */
+/** The translated parts, kept apart so the eviction never has to load them. */
 const IMAGES_STORE = 'images';
-/** JavaScript strings are UTF-16; a fair estimate of the stored size of a data URL. */
+/** JavaScript strings are UTF-16; a fair estimate of the stored size of the data URLs. */
 const BYTES_PER_CHARACTER = 2;
 
 /** A translated page as stored in the cache. */
 export interface CachedTranslation {
-  imageDataUrl: string;
+  image: TranslatedImage;
   /** Version of the server pipeline that made it; another version means it is stale. */
   pipelineVersion: string;
 }
@@ -49,7 +52,7 @@ interface EntryRecord {
 
 interface ImageRecord {
   key: string;
-  imageDataUrl: string;
+  image: TranslatedImage;
 }
 
 /** Key of a page: the hash of the original image and the languages it was translated between. */
@@ -92,7 +95,7 @@ export function createImageCache(options: ImageCacheOptions = {}): ImageCache {
         entries.put({ ...entry, lastUsed: now() });
       }
       await completion;
-      return entry && image ? { imageDataUrl: image.imageDataUrl, pipelineVersion: entry.pipelineVersion } : null;
+      return entry && image ? { image: image.image, pipelineVersion: entry.pipelineVersion } : null;
     },
 
     async put(key, translation) {
@@ -102,11 +105,11 @@ export function createImageCache(options: ImageCacheOptions = {}): ImageCache {
       const entry: EntryRecord = {
         key,
         pipelineVersion: translation.pipelineVersion,
-        size: translation.imageDataUrl.length * BYTES_PER_CHARACTER,
+        size: storedSize(translation.image),
         lastUsed: now(),
       };
       transaction.objectStore(ENTRIES_STORE).put(entry);
-      transaction.objectStore(IMAGES_STORE).put({ key, imageDataUrl: translation.imageDataUrl } satisfies ImageRecord);
+      transaction.objectStore(IMAGES_STORE).put({ key, image: translation.image } satisfies ImageRecord);
       await completion;
       await evict(db, maxBytes);
     },
@@ -139,10 +142,19 @@ async function evict(db: IDBDatabase, maxBytes: number): Promise<void> {
 function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
   const request = factory.open(IMAGE_CACHE_DATABASE_NAME, DATABASE_VERSION);
   request.onupgradeneeded = () => {
-    request.result.createObjectStore(ENTRIES_STORE, { keyPath: 'key' });
-    request.result.createObjectStore(IMAGES_STORE, { keyPath: 'key' });
+    const db = request.result;
+    // Pages of an older format are dropped: they are translated again when seen.
+    for (const name of Array.from(db.objectStoreNames)) {
+      db.deleteObjectStore(name);
+    }
+    db.createObjectStore(ENTRIES_STORE, { keyPath: 'key' });
+    db.createObjectStore(IMAGES_STORE, { keyPath: 'key' });
   };
   return requestResult(request);
+}
+
+function storedSize(image: TranslatedImage): number {
+  return image.patches.reduce((total, patch) => total + patch.dataUrl.length * BYTES_PER_CHARACTER, 0);
 }
 
 function requestResult<T>(request: IDBRequest<T>): Promise<T> {

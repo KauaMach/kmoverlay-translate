@@ -2,7 +2,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { createImageCache, imageCacheKey, type ImageCache } from '@/utils/image-cache';
-import type { TranslateImageRequest } from '@/utils/messages';
+import type { TranslatedImage, TranslateImageRequest } from '@/utils/messages';
 import { createDefaultSettings, saveSettings } from '@/utils/settings';
 import {
   NO_IMAGE_RESULT_REASON,
@@ -25,7 +25,27 @@ const REQUEST: TranslateImageRequest = {
   targetLanguage: 'pt-BR',
   priority: 'visible',
 };
-const RESULT_BODY = { pipeline_version: 'demo-1', results: [{ image_sha256: 'x', image_webp_base64: 'UklGRg==', regions: [] }], timings_ms: {} };
+/** One result of the server: an 800×1200 page with one translated part, whose pixels are `base64`. */
+function serverResult(base64: string) {
+  return {
+    image_sha256: 'x',
+    width: 800,
+    height: 1200,
+    regions: [],
+    patches: [{ x: 80, y: 120, width: 400, height: 300, image_webp_base64: base64 }],
+  };
+}
+
+/** The same page as the extension keeps and draws it. */
+function translatedPage(base64: string): TranslatedImage {
+  return {
+    width: 800,
+    height: 1200,
+    patches: [{ x: 80, y: 120, width: 400, height: 300, dataUrl: `data:image/webp;base64,${base64}` }],
+  };
+}
+
+const RESULT_BODY = { pipeline_version: 'demo-1', results: [serverResult('UklGRg==')], timings_ms: {} };
 
 type Route = (init: RequestInit | undefined) => Response | Promise<Response>;
 
@@ -77,11 +97,18 @@ describe('translateImage', () => {
 
     const result = await translate(new AbortController().signal, fetchFunction);
 
-    expect(result).toEqual({ state: 'translated', imageDataUrls: ['data:image/webp;base64,UklGRg=='] });
+    expect(result).toEqual({ state: 'translated', images: [translatedPage('UklGRg==')] });
     const [, lookupInit] = fetchFunction.mock.calls[1] ?? [];
     expect(JSON.parse(String(lookupInit?.body))).toEqual({
       image_sha256s: [await sha256Hex(IMAGE_BYTES)],
-      options: { source_lang: 'en', target_lang: 'pt-BR', reading_direction: 'ltr', output: 'image', priority: 'visible' },
+      options: {
+        source_lang: 'en',
+        target_lang: 'pt-BR',
+        reading_direction: 'ltr',
+        output: 'patches',
+        priority: 'visible',
+        context_indexes: [],
+      },
     });
     const [, translateInit] = fetchFunction.mock.calls[2] ?? [];
     const form = translateInit?.body as FormData;
@@ -176,9 +203,22 @@ describe('translateImage', () => {
 });
 
 describe('readResultImages', () => {
-  it('reads the first image and rejects malformed bodies', () => {
-    expect(readResultImages(RESULT_BODY)).toEqual(['UklGRg==']);
-    expect(readResultImages({ results: [{ image_sha256: 'x', image_webp_base64: null, regions: [] }] })).toBeNull();
+  it('turns the translated parts into data URLs, keeping the size of each image', () => {
+    const empty = { ...serverResult('AA'), patches: [] };
+    expect(readResultImages({ ...RESULT_BODY, results: [serverResult('UklGRg=='), empty] })).toEqual([
+      translatedPage('UklGRg=='),
+      { width: 800, height: 1200, patches: [] },
+    ]);
+  });
+
+  it('rejects malformed bodies', () => {
+    const result = serverResult('AA');
+    const [patch] = result.patches;
+    const withPatch = (changes: Record<string, unknown>) => ({ results: [{ ...result, patches: [{ ...patch, ...changes }] }] });
+    expect(readResultImages({ results: [{ ...result, patches: undefined }] })).toBeNull();
+    expect(readResultImages(withPatch({ image_webp_base64: null }))).toBeNull();
+    expect(readResultImages(withPatch({ x: 500 }))).toBeNull();
+    expect(readResultImages({ results: [{ ...result, width: '800' }] })).toBeNull();
     expect(readResultImages({ results: 'nope' })).toBeNull();
     expect(readResultImages(null)).toBeNull();
   });
@@ -198,24 +238,21 @@ describe('translateImage with the browser cache', () => {
 
     await translate(signal, fetchFunction);
 
-    expect(await cache.get(await pageKey())).toEqual({
-      imageDataUrl: 'data:image/webp;base64,UklGRg==',
-      pipelineVersion: 'demo-1',
-    });
+    expect(await cache.get(await pageKey())).toEqual({ image: translatedPage('UklGRg=='), pipelineVersion: 'demo-1' });
   });
 
   it('shows a cached page without asking the server to translate it again', async () => {
-    await cache.put(await pageKey(), { imageDataUrl: 'data:image/webp;base64,CACHED', pipelineVersion: 'demo-1' });
+    await cache.put(await pageKey(), { image: translatedPage('CACHED'), pipelineVersion: 'demo-1' });
     const fetchFunction = routes({ [IMAGE_URL]: downloadImage, [`${SERVER}/v1/health`]: health('demo-1') });
 
     const result = await translate(signal, fetchFunction);
 
-    expect(result).toEqual({ state: 'translated', imageDataUrls: ['data:image/webp;base64,CACHED'] });
+    expect(result).toEqual({ state: 'translated', images: [translatedPage('CACHED')] });
     expect(fetchFunction.mock.calls.map(([url]) => String(url))).toEqual([IMAGE_URL, `${SERVER}/v1/health`]);
   });
 
   it('translates again when the server pipeline changed', async () => {
-    await cache.put(await pageKey(), { imageDataUrl: 'data:image/webp;base64,OLD', pipelineVersion: 'demo-0' });
+    await cache.put(await pageKey(), { image: translatedPage('OLD'), pipelineVersion: 'demo-0' });
     const fetchFunction = routes({
       [IMAGE_URL]: downloadImage,
       [`${SERVER}/v1/health`]: health('demo-1'),
@@ -224,12 +261,12 @@ describe('translateImage with the browser cache', () => {
 
     const result = await translate(signal, fetchFunction);
 
-    expect(result).toEqual({ state: 'translated', imageDataUrls: ['data:image/webp;base64,UklGRg=='] });
+    expect(result).toEqual({ state: 'translated', images: [translatedPage('UklGRg==')] });
     expect((await cache.get(await pageKey()))?.pipelineVersion).toBe('demo-1');
   });
 
   it('shows the cached page while the server is off', async () => {
-    await cache.put(await pageKey(), { imageDataUrl: 'data:image/webp;base64,CACHED', pipelineVersion: 'demo-0' });
+    await cache.put(await pageKey(), { image: translatedPage('CACHED'), pipelineVersion: 'demo-0' });
     const fetchFunction = routes({
       [IMAGE_URL]: downloadImage,
       [`${SERVER}/v1/health`]: () => {
@@ -239,7 +276,7 @@ describe('translateImage with the browser cache', () => {
 
     await expect(translate(signal, fetchFunction)).resolves.toEqual({
       state: 'translated',
-      imageDataUrls: ['data:image/webp;base64,CACHED'],
+      images: [translatedPage('CACHED')],
     });
   });
 
@@ -285,7 +322,8 @@ describe('translateImage with strip slices', () => {
   };
   const STRIP_BODY = {
     pipeline_version: 'demo-1',
-    results: ['ABOVE', 'FIRST', 'SECOND'].map((image) => ({ image_sha256: 'x', image_webp_base64: image, regions: [] })),
+    // The context slice comes back empty: it is translated as a target in another request.
+    results: [{ ...serverResult('ABOVE'), patches: [] }, serverResult('FIRST'), serverResult('SECOND')],
     timings_ms: {},
   };
 
@@ -300,18 +338,15 @@ describe('translateImage with strip slices', () => {
 
     const result = await translateImage(STRIP_REQUEST, { signal: new AbortController().signal, fetchFunction, cache });
 
-    expect(result).toEqual({
-      state: 'translated',
-      imageDataUrls: ['data:image/webp;base64,FIRST', 'data:image/webp;base64,SECOND'],
-    });
+    expect(result).toEqual({ state: 'translated', images: [translatedPage('FIRST'), translatedPage('SECOND')] });
     const [, lookupInit] = fetchFunction.mock.calls[3] ?? [];
     expect(JSON.parse(String(lookupInit?.body)).image_sha256s).toHaveLength(3);
     const [, translateInit] = fetchFunction.mock.calls[4] ?? [];
     const form = translateInit?.body as FormData;
     expect(form.getAll('images')).toHaveLength(3);
-    expect(JSON.parse(String(form.get('options'))).reading_direction).toBe('strip');
+    expect(JSON.parse(String(form.get('options')))).toMatchObject({ reading_direction: 'strip', context_indexes: [0] });
     const keyOf = async (name: keyof typeof bytes) => imageCacheKey(await sha256Hex(bytes[name]), 'en', 'pt-BR');
-    expect((await cache.get(await keyOf('first')))?.imageDataUrl).toBe('data:image/webp;base64,FIRST');
+    expect((await cache.get(await keyOf('first')))?.image).toEqual(translatedPage('FIRST'));
     expect(await cache.get(await keyOf('above'))).toBeNull();
   });
 

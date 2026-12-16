@@ -45,10 +45,33 @@ export interface TranslateImageRequest {
   priority: 'visible' | 'prefetch';
 }
 
+/** Start of the data URL of every translated part. */
+export const PATCH_DATA_URL_PREFIX = 'data:image/webp;base64,';
+
+/** A translated part of an image, in pixels of the original image. */
+export interface TranslatedPatch {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** WebP data URL. */
+  dataUrl: string;
+}
+
+/**
+ * Translation of one image: only the parts that changed, drawn over the
+ * original. Its size is the unit of the patches; an image without text has none.
+ */
+export interface TranslatedImage {
+  width: number;
+  height: number;
+  patches: TranslatedPatch[];
+}
+
 /** Answer of the background script on a translation port. */
 export type TranslateImageResult =
-  /** One translated picture per image that is not context, in the same order. */
-  | { state: 'translated'; imageDataUrls: string[] }
+  /** One translation per image that is not context, in the same order. */
+  | { state: 'translated'; images: TranslatedImage[] }
   | { state: 'error'; reason: string };
 
 /**
@@ -95,6 +118,11 @@ export function isTranslateImageRequest(value: unknown): value is TranslateImage
     value.images.length <= MAX_IMAGES_PER_REQUEST &&
     value.images.every(isImageEntry) &&
     value.images.some((entry: TranslateImageEntry) => !entry.context) &&
+    // Context slices only make sense at the ends of a strip (and the server accepts no others).
+    value.images.every(
+      (entry: TranslateImageEntry, index: number, images: unknown[]) =>
+        !entry.context || index === 0 || index === images.length - 1,
+    ) &&
     isSourceLanguage(value.sourceLanguage) &&
     isTargetLanguage(value.targetLanguage) &&
     (value.priority === 'visible' || value.priority === 'prefetch')
@@ -107,10 +135,28 @@ export function isTranslateImageResult(value: unknown): value is TranslateImageR
     return false;
   }
   return (
-    (value.state === 'translated' &&
-      Array.isArray(value.imageDataUrls) &&
-      value.imageDataUrls.every((url) => typeof url === 'string')) ||
+    (value.state === 'translated' && Array.isArray(value.images) && value.images.every(isTranslatedImage)) ||
     (value.state === 'error' && typeof value.reason === 'string')
+  );
+}
+
+/** Type guard for the translation of one image; its patches must lie inside it. */
+export function isTranslatedImage(value: unknown): value is TranslatedImage {
+  if (!isRecord(value) || !isSide(value.width) || !isSide(value.height) || !Array.isArray(value.patches)) {
+    return false;
+  }
+  const { width, height } = value;
+  return value.patches.every(
+    (patch: unknown) =>
+      isRecord(patch) &&
+      isCount(patch.x) &&
+      isCount(patch.y) &&
+      isSide(patch.width) &&
+      isSide(patch.height) &&
+      patch.x + patch.width <= width &&
+      patch.y + patch.height <= height &&
+      typeof patch.dataUrl === 'string' &&
+      patch.dataUrl.startsWith(PATCH_DATA_URL_PREFIX),
   );
 }
 
@@ -181,6 +227,11 @@ export function isPageStatus(value: unknown): value is PageStatus {
 
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+/** A width or height in pixels. */
+function isSide(value: unknown): value is number {
+  return isCount(value) && value > 0;
 }
 
 function isImageEntry(value: unknown): value is TranslateImageEntry {

@@ -1,6 +1,12 @@
 import { browser } from 'wxt/browser';
 import { createImageCache, imageCacheKey, type CachedTranslation, type ImageCache } from './image-cache';
-import type { TranslateImageRequest, TranslateImageResult } from './messages';
+import {
+  PATCH_DATA_URL_PREFIX,
+  isTranslatedImage,
+  type TranslateImageRequest,
+  type TranslateImageResult,
+  type TranslatedImage,
+} from './messages';
 import { withPageReferer } from './referer-rules';
 import { isLocalServer, serverPermissionPattern } from './server-status';
 import { loadSettings, type Settings } from './settings';
@@ -12,7 +18,6 @@ const HTTP_NOT_FOUND = 404;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_FORBIDDEN = 403;
 const DEFAULT_IMAGE_TYPE = 'application/octet-stream';
-const RESULT_DATA_URL_PREFIX = 'data:image/webp;base64,';
 /** How long the pipeline version of the server is trusted before asking again. */
 const PIPELINE_VERSION_MEMO_MS = 30_000;
 
@@ -31,8 +36,11 @@ interface ServerTranslateOptions {
   source_lang: string;
   target_lang: string;
   reading_direction: 'ltr' | 'strip';
-  output: 'image';
+  /** Only the translated parts come back: a fraction of the size of whole pictures. */
+  output: 'patches';
   priority: 'visible' | 'prefetch';
+  /** Strip slices sent only as context; the server reads just the band next to the others. */
+  context_indexes: number[];
 }
 
 /** How a translation runs; only `signal` is required. */
@@ -81,7 +89,7 @@ export async function translateImage(
   const keys = targets.map((index) => imageCacheKey(hashes[index] ?? '', request.sourceLanguage, request.targetLanguage));
   const stored = await readUpToDate(cache, keys, settings, signal, fetchFunction);
   if (stored !== null) {
-    return { state: 'translated', imageDataUrls: stored };
+    return { state: 'translated', images: stored };
   }
   const serverOptions = toServerOptions(request);
   const cached = await callServer(
@@ -106,21 +114,44 @@ export function clearPipelineVersions(): void {
 }
 
 /**
- * The translated pictures (base64 WebP) of a `/v1/translate` or `/v1/lookup`
- * body, one per image sent, or `null` when the body is malformed.
+ * The translations of a `/v1/translate` or `/v1/lookup` body asked with
+ * `output: 'patches'`, one per image sent, or `null` when the body is malformed.
  */
-export function readResultImages(body: unknown): string[] | null {
+export function readResultImages(body: unknown): TranslatedImage[] | null {
   if (!isRecord(body) || !Array.isArray(body.results)) {
     return null;
   }
-  const images: string[] = [];
+  const images: TranslatedImage[] = [];
   for (const result of body.results as unknown[]) {
-    if (!isRecord(result) || typeof result.image_webp_base64 !== 'string' || !Array.isArray(result.regions)) {
+    const image = readResultImage(result);
+    if (image === null) {
       return null;
     }
-    images.push(result.image_webp_base64);
+    images.push(image);
   }
   return images;
+}
+
+function readResultImage(result: unknown): TranslatedImage | null {
+  if (!isRecord(result) || !Array.isArray(result.regions) || !Array.isArray(result.patches)) {
+    return null;
+  }
+  const patches = [];
+  for (const patch of result.patches as unknown[]) {
+    if (!isRecord(patch) || typeof patch.image_webp_base64 !== 'string') {
+      return null;
+    }
+    patches.push({
+      x: patch.x,
+      y: patch.y,
+      width: patch.width,
+      height: patch.height,
+      dataUrl: `${PATCH_DATA_URL_PREFIX}${patch.image_webp_base64}`,
+    });
+  }
+  const image = { width: result.width, height: result.height, patches };
+  // The same check as on the port: sizes are positive integers and patches lie inside the image.
+  return isTranslatedImage(image) ? image : null;
 }
 
 interface DownloadedImage {
@@ -224,8 +255,8 @@ function targetIndexes(request: TranslateImageRequest): number[] {
 }
 
 /**
- * Cached pictures of every wanted image, when all of them are cached and up
- * to date (or the server does not answer); otherwise `null`.
+ * Cached translations of every wanted image, when all of them are cached and
+ * up to date (or the server does not answer); otherwise `null`.
  */
 async function readUpToDate(
   cache: ImageCache,
@@ -233,7 +264,7 @@ async function readUpToDate(
   settings: Settings,
   signal: AbortSignal,
   fetchFunction: typeof fetch,
-): Promise<string[] | null> {
+): Promise<TranslatedImage[] | null> {
   const stored = await Promise.all(keys.map((key) => readCache(cache, key)));
   const present = stored.filter((entry): entry is CachedTranslation => entry !== null);
   if (present.length !== keys.length) {
@@ -243,16 +274,16 @@ async function readUpToDate(
   if (serverVersion !== null && present.some((entry) => entry.pipelineVersion !== serverVersion)) {
     return null;
   }
-  return present.map((entry) => entry.imageDataUrl);
+  return present.map((entry) => entry.image);
 }
 
-/** Turns the server answer into a result and keeps the translated pictures in the browser cache. */
+/** Turns the server answer into a result and keeps the translations in the browser cache. */
 async function finish(call: ServerCall, targets: number[], cache: ImageCache, keys: string[]): Promise<TranslateImageResult> {
   const result = toTranslateResult(call, targets);
   const pipelineVersion = call.state === 'ok' ? readPipelineVersion(call.body) : null;
   if (result.state === 'translated' && pipelineVersion !== null) {
     await Promise.all(
-      result.imageDataUrls.map((imageDataUrl, index) => writeCache(cache, keys[index] ?? '', { imageDataUrl, pipelineVersion })),
+      result.images.map((image, index) => writeCache(cache, keys[index] ?? '', { image, pipelineVersion })),
     );
   }
   return result;
@@ -316,10 +347,10 @@ function toTranslateResult(call: ServerCall, targets: number[]): TranslateImageR
   }
   const images = readResultImages(call.body);
   const wanted = targets.map((index) => images?.[index]);
-  if (wanted.some((image) => image === undefined)) {
+  if (!wanted.every((image) => image !== undefined)) {
     return { state: 'error', reason: NO_IMAGE_RESULT_REASON };
   }
-  return { state: 'translated', imageDataUrls: wanted.map((image) => `${RESULT_DATA_URL_PREFIX}${image}`) };
+  return { state: 'translated', images: wanted };
 }
 
 function toServerOptions(request: TranslateImageRequest): ServerTranslateOptions {
@@ -328,8 +359,9 @@ function toServerOptions(request: TranslateImageRequest): ServerTranslateOptions
     target_lang: request.targetLanguage,
     // Several images are consecutive slices of a strip: the server joins them so no balloon is cut.
     reading_direction: request.images.length > 1 ? 'strip' : 'ltr',
-    output: 'image',
+    output: 'patches',
     priority: request.priority,
+    context_indexes: request.images.flatMap((entry, index) => (entry.context ? [index] : [])),
   };
 }
 

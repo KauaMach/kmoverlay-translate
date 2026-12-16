@@ -5,11 +5,16 @@ import {
   type PageTranslator,
 } from '@/entrypoints/content/page-translator';
 import type { ProximityCallback, ProximityChange } from '@/entrypoints/content/proximity-observer';
-import type { TranslateImageRequest, TranslateImageResult } from '@/utils/messages';
+import type { TranslatedImage, TranslateImageRequest, TranslateImageResult } from '@/utils/messages';
 import { createDefaultSettings, setSiteEnabled, updateSite, type Settings } from '@/utils/settings';
 
 const HOST = 'leitor.exemplo';
-const TRANSLATED = 'data:image/webp;base64,UklGRg==';
+const TRANSLATED_PART = 'data:image/webp;base64,UklGRg==';
+
+/** Translation of an 800×1200 page with one translated balloon. */
+function translatedPage(dataUrl = TRANSLATED_PART): TranslatedImage {
+  return { width: 800, height: 1200, patches: [{ x: 80, y: 120, width: 400, height: 300, dataUrl }] };
+}
 
 interface PendingTranslation {
   request: TranslateImageRequest;
@@ -57,13 +62,19 @@ function layers(): HTMLElement[] {
   return [...document.body.children].filter((child): child is HTMLElement => child instanceof HTMLDivElement);
 }
 
-function overlayText(layer: HTMLElement): string {
-  const overlayHost = layer.shadowRoot?.querySelector('div');
-  return overlayHost?.shadowRoot?.textContent ?? '';
+/** The status overlay of a layer: the element with its own shadow root. */
+function overlayRoot(layer: HTMLElement): ShadowRoot | undefined {
+  const hosts = [...(layer.shadowRoot?.querySelectorAll('div') ?? [])];
+  return hosts.find((host) => host.shadowRoot !== null)?.shadowRoot ?? undefined;
 }
 
-function shownImage(layer: HTMLElement): HTMLImageElement | null | undefined {
-  return layer.shadowRoot?.querySelector<HTMLImageElement>('img.translated:not([hidden])');
+function overlayText(layer: HTMLElement): string {
+  return overlayRoot(layer)?.textContent ?? '';
+}
+
+/** The translated parts drawn over the image; none while the original shows. */
+function shownPatches(layer: HTMLElement): HTMLImageElement[] {
+  return [...(layer.shadowRoot?.querySelectorAll<HTMLImageElement>('.translation:not([hidden]) img.patch') ?? [])];
 }
 
 beforeEach(() => {
@@ -133,17 +144,30 @@ describe('createPageTranslator', () => {
     translator.applySettings(enabledSettings());
     await move([image!, { near: true, visible: true }]);
 
-    translations[0]?.finish({ state: 'translated', imageDataUrls: [TRANSLATED] });
+    translations[0]?.finish({ state: 'translated', images: [translatedPage()] });
 
     const [layer] = layers();
-    expect(shownImage(layer!)?.getAttribute('src')).toBe(TRANSLATED);
+    const [patch] = shownPatches(layer!);
+    expect(patch?.getAttribute('src')).toBe(TRANSLATED_PART);
+    // Fractions of the original image, so the part follows the image at any displayed size.
+    expect([patch?.style.left, patch?.style.top, patch?.style.width, patch?.style.height]).toEqual([
+      '10%',
+      '10%',
+      '50%',
+      '25%',
+    ]);
     expect(translator.pageStatus()).toEqual({ translatedImages: 1, totalImages: 1, showingOriginal: false });
     expect(reportQueueSize).toHaveBeenLastCalledWith(0);
 
     translator.toggleOriginal();
 
-    expect(shownImage(layer!)).toBeNull();
+    expect(shownPatches(layer!)).toEqual([]);
     expect(translator.pageStatus()?.showingOriginal).toBe(true);
+
+    translator.toggleOriginal();
+
+    // The parts already drawn come back as they were.
+    expect(shownPatches(layer!)).toEqual([patch]);
   });
 
   it('tries the failed images again when asked (access was granted)', async () => {
@@ -167,11 +191,10 @@ describe('createPageTranslator', () => {
     translations[0]?.finish({ state: 'error', reason: 'Servidor não encontrado.' });
     const [layer] = layers();
     expect(overlayText(layer!)).toContain('Falhou');
-    const errorPill = layer!.shadowRoot?.querySelector('div')?.shadowRoot?.querySelector('.error');
+    const errorPill = overlayRoot(layer!)?.querySelector('.error');
     expect(errorPill?.getAttribute('title')).toBe('Servidor não encontrado.');
 
-    const overlayRoot = layer!.shadowRoot?.querySelector('div')?.shadowRoot;
-    const retryButton = [...(overlayRoot?.querySelectorAll('button') ?? [])].find((button) =>
+    const retryButton = [...(overlayRoot(layer!)?.querySelectorAll('button') ?? [])].find((button) =>
       button.textContent?.includes('Tentar de novo'),
     );
     retryButton?.click();
@@ -194,7 +217,7 @@ describe('createPageTranslator', () => {
     const image = addImage('page-1');
     translator.applySettings(enabledSettings());
     await move([image, { near: true }]);
-    translations[0]?.finish({ state: 'translated', imageDataUrls: [TRANSLATED] });
+    translations[0]?.finish({ state: 'translated', images: [translatedPage()] });
 
     translator.applySettings(updateSite(enabledSettings(), HOST, { sourceLanguage: 'ja' }));
     expect(translations[1]?.request.sourceLanguage).toBe('ja');
@@ -234,11 +257,17 @@ describe('createPageTranslator with webtoon strips', () => {
       ['slice-4.png', false],
     ]);
 
-    translations[0]?.finish({ state: 'translated', imageDataUrls: ['data:one', 'data:two', 'data:three'] });
+    const [one, two] = ['one', 'two'].map((name) => `data:image/webp;base64,${name}`);
+    translations[0]?.finish({
+      state: 'translated',
+      images: [translatedPage(one), translatedPage(two), { width: 720, height: 1000, patches: [] }],
+    });
 
-    const [, second, third] = layers();
-    expect(shownImage(second!)?.getAttribute('src')).toBe('data:one');
-    expect(shownImage(third!)?.getAttribute('src')).toBe('data:two');
+    const [, second, third, fourth] = layers();
+    expect(shownPatches(second!).map((patch) => patch.getAttribute('src'))).toEqual([one]);
+    expect(shownPatches(third!).map((patch) => patch.getAttribute('src'))).toEqual([two]);
+    // A slice without text is translated too: there is just nothing to draw.
+    expect(shownPatches(fourth!)).toEqual([]);
     expect(translator.pageStatus()).toMatchObject({ translatedImages: 3, totalImages: 5 });
   });
 

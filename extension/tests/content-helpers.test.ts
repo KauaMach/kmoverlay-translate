@@ -10,8 +10,12 @@ import {
   MAX_RECONNECTIONS,
   startTranslation,
 } from '@/entrypoints/content/translation-port';
-import type { TranslateImageRequest } from '@/utils/messages';
+import type { TranslateImageRequest, TranslateImageResult } from '@/utils/messages';
 
+const TRANSLATED: TranslateImageResult = {
+  state: 'translated',
+  images: [{ width: 800, height: 1200, patches: [{ x: 0, y: 0, width: 10, height: 10, dataUrl: 'data:image/webp;base64,AA' }] }],
+};
 const REQUEST: TranslateImageRequest = {
   images: [{ url: 'https://leitor.exemplo/p1.png', context: false }],
   sourceLanguage: 'en',
@@ -129,12 +133,12 @@ describe('startTranslation', () => {
     const onResult = vi.fn();
 
     startTranslation(REQUEST, onResult);
-    port.answer({ state: 'translated', imageDataUrls: ['data:image/webp;base64,AA'] });
+    port.answer(TRANSLATED);
     port.close();
 
     expect(port.postMessage).toHaveBeenCalledWith(REQUEST);
     expect(onResult).toHaveBeenCalledOnce();
-    expect(onResult).toHaveBeenCalledWith({ state: 'translated', imageDataUrls: ['data:image/webp;base64,AA'] });
+    expect(onResult).toHaveBeenCalledWith(TRANSLATED);
   });
 
   it('asks again on a new port when the background stops, then gives up', () => {
@@ -158,9 +162,9 @@ describe('startTranslation', () => {
 
     startTranslation(REQUEST, onResult);
     first?.close();
-    second?.answer({ state: 'translated', imageDataUrls: ['x'] });
+    second?.answer(TRANSLATED);
 
-    expect(onResult).toHaveBeenCalledExactlyOnceWith({ state: 'translated', imageDataUrls: ['x'] });
+    expect(onResult).toHaveBeenCalledExactlyOnceWith(TRANSLATED);
   });
 
   it('keeps the background awake while it waits, and stops once answered', () => {
@@ -194,7 +198,7 @@ describe('startTranslation', () => {
 
     const handle = startTranslation(REQUEST, onResult);
     handle.cancel();
-    port.answer({ state: 'translated', imageDataUrls: ['x'] });
+    port.answer(TRANSLATED);
 
     expect(port.disconnect).toHaveBeenCalledOnce();
     expect(onResult).not.toHaveBeenCalled();
