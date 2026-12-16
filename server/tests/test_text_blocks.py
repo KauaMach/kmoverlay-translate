@@ -1,4 +1,12 @@
-from kmoverlay_server.pipeline.text_blocks import TextBlock, TextLine, group_lines, union_box
+import pytest
+
+from kmoverlay_server.pipeline.text_blocks import (
+    TextBlock,
+    TextLine,
+    group_lines,
+    is_story_text,
+    union_box,
+)
 
 
 def line(left: int, top: int, right: int, text: str, height: int = 24) -> TextLine:
@@ -65,3 +73,26 @@ def test_mixed_case_text_is_not_uppercase() -> None:
 
 def test_union_box() -> None:
     assert union_box([(10, 20, 30, 40), (0, 25, 15, 50)]) == (0, 20, 30, 50)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["ASURASCANS.COM", "read at asuracomic.net", "www.example.org/manga", "https://site/x"],
+)
+def test_site_addresses_are_not_story_text(text: str) -> None:
+    assert not is_story_text(text, "en")
+
+
+@pytest.mark.parametrize("text", ["V", "1", "00", "一", "?!", "..."])
+def test_drawing_fragments_are_not_story_text(text: str) -> None:
+    assert not is_story_text(text, "en")
+
+
+@pytest.mark.parametrize("text", ["NO!", "OK", "I'M FINE.THANKS", "LET'S GO.TO THE CAR"])
+def test_short_lines_and_missing_spaces_are_still_story_text(text: str) -> None:
+    assert is_story_text(text, "en")
+
+
+def test_one_character_is_a_balloon_in_japanese() -> None:
+    assert is_story_text("え？", "ja")
+    assert not is_story_text("え？", "en")

@@ -1,5 +1,6 @@
 """Text lines found by the OCR, grouped into balloons and put in reading order."""
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from statistics import median
@@ -18,6 +19,16 @@ MAX_LINE_HEIGHT_RATIO = 1.6
 # smaller one are on the same row, read side by side.
 ROW_OVERLAP_RATIO = 0.3
 HYPHENS = ("-", "‐", "‑")
+# Scan sites stamp their address on the pages ("ASURASCANS.COM"). Only
+# endings that are not English words, so "GO.TO" read without its space stays.
+WEB_ADDRESS = re.compile(
+    r"https?://|www\.|\b[\w-]+\.(?:com|net|org|gg|io|xyz|moe|cc)\b", re.IGNORECASE
+)
+# In alphabetic scripts a lone letter or number is a piece of the drawing
+# ("V", "1", "00"); in Chinese, Japanese and Korean one character can be a
+# whole balloon.
+MIN_LETTERS = 2
+LOGOGRAPHIC_LANGUAGES = frozenset({"ja", "zh", "ko"})
 
 
 @dataclass(frozen=True)
@@ -68,6 +79,15 @@ class TextBlock:
         """Comics usually letter in capitals; the translation keeps that style."""
         letters = [character for character in self.text if character.isalpha()]
         return bool(letters) and all(character.isupper() for character in letters)
+
+
+def is_story_text(text: str, source_language: str) -> bool:
+    """False for watermarks and drawing fragments, which are left untouched on the page."""
+    if WEB_ADDRESS.search(text):
+        return False
+    letters = sum(character.isalpha() for character in text)
+    minimum = 1 if source_language in LOGOGRAPHIC_LANGUAGES else MIN_LETTERS
+    return letters >= minimum
 
 
 def union_box(boxes: Sequence[Box]) -> Box:

@@ -128,10 +128,25 @@ def test_a_translator_that_loses_balloons_is_an_error() -> None:
         pipeline.translate([Image.new("RGB", (100, 50), "white")], LTR)
 
 
+def test_watermarks_and_drawing_fragments_are_left_untouched() -> None:
+    lines = [
+        TextLine((10, 10, 110, 34), "HELLO", 0.99),
+        TextLine((10, 200, 190, 224), "ASURASCANS.COM", 0.99),
+        TextLine((150, 100, 160, 124), "V", 0.99),
+    ]
+    translator = NumberingTranslator()
+    page = Image.new("RGB", (200, 300), "white")
+
+    [result] = TranslationPipeline(FixedReader(lines), translator).translate([page], LTR)
+
+    assert translator.calls == [["HELLO"]]
+    assert [region.source_text for region in result.regions] == ["HELLO"]
+
+
 def test_the_version_names_the_reader_and_the_translator() -> None:
     pipeline = TranslationPipeline(FixedReader([]), NumberingTranslator())
 
-    assert pipeline.version == "ocr-1+fixed+numbering"
+    assert pipeline.version == "ocr-2+fixed+numbering"
 
 
 def test_the_translate_command_writes_the_image(

@@ -7,12 +7,12 @@ from PIL import Image
 from kmoverlay_server.pipeline.inpainter import erase_text
 from kmoverlay_server.pipeline.ocr_readers import TextReader
 from kmoverlay_server.pipeline.page_pipeline import PageResult, PipelineOptions, TranslatedRegion
-from kmoverlay_server.pipeline.text_blocks import Box, TextBlock, group_lines
+from kmoverlay_server.pipeline.text_blocks import Box, TextBlock, group_lines, is_story_text
 from kmoverlay_server.pipeline.text_renderer import render_translations
 from kmoverlay_server.pipeline.translators import TranslationRequest, Translator, TranslatorError
 from kmoverlay_server.result_cache import MemoryResultCache
 
-PIPELINE_VERSION = "ocr-1"
+PIPELINE_VERSION = "ocr-2"
 WRONG_COUNT_MESSAGE = "O tradutor devolveu um número de traduções diferente do número de balões."
 # Balloons remembered for consistency; a chapter has a few hundred.
 SEGMENT_MEMORY_SIZE = 2000
@@ -59,10 +59,7 @@ class TranslationPipeline:
     def _translate_pages(
         self, images: Sequence[Image.Image], options: PipelineOptions
     ) -> list[PageResult]:
-        pages = [
-            (image, group_lines(self._reader.read(image), options.reading_direction))
-            for image in images
-        ]
+        pages = [(image, self._story_blocks(image, options)) for image in images]
         segments = [block.text for _, blocks in pages for block in blocks]
         translations = self._translate(segments, options)
         results = []
@@ -72,6 +69,10 @@ class TranslationPipeline:
             start += len(blocks)
             results.append(_page_result(image, blocks, page_translations, options.render_image))
         return results
+
+    def _story_blocks(self, image: Image.Image, options: PipelineOptions) -> list[TextBlock]:
+        blocks = group_lines(self._reader.read(image), options.reading_direction)
+        return [block for block in blocks if is_story_text(block.text, options.source_language)]
 
     def _translate(self, segments: list[str], options: PipelineOptions) -> list[str]:
         if not segments:
