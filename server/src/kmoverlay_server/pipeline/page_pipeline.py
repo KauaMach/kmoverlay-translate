@@ -73,6 +73,19 @@ class PagePipeline[Work](Protocol):
         """Writes the translations; one result per image given to `read`, in the same order."""
         ...
 
+    text_version: str
+    """Part of the cache key of page texts: changes with the translator and its prompt."""
+
+    def translate_texts(
+        self, texts: Sequence[str], source_language: str, target_language: str
+    ) -> list[str]:
+        """Translates texts of a web page in reading order, keeping their formatting markers.
+
+        Raises:
+            TranslatorError: when the translator is unreachable or answers wrong.
+        """
+        ...
+
     def warm_up(self) -> None:
         """Loads every model now, so the first page does not wait for them."""
         ...

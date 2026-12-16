@@ -3,8 +3,8 @@
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Annotated, Any
@@ -31,9 +31,12 @@ from kmoverlay_server.api.schemas import (
     Region,
     TranslateOptions,
     TranslateResponse,
+    TranslateTextRequest,
+    TranslateTextResponse,
 )
 from kmoverlay_server.job_queue import (
     PRIORITY_PREFETCH,
+    PRIORITY_TEXT,
     PRIORITY_VISIBLE,
     AbandonedJobError,
     EveryoneLeft,
@@ -43,7 +46,7 @@ from kmoverlay_server.job_queue import (
 )
 from kmoverlay_server.pipeline.page_pipeline import PagePipeline, PageResult, PipelineOptions
 from kmoverlay_server.pipeline.translators import TranslatorError
-from kmoverlay_server.result_cache import ResultCache
+from kmoverlay_server.result_cache import MemoryResultCache, ResultCache
 from kmoverlay_server.settings import ServerSettings
 
 TOO_MANY_IMAGES_CODE = "too-many-images"
@@ -54,6 +57,9 @@ QUEUE_FULL_MESSAGE = "Muitas páginas na fila; tente de novo em instantes."
 CLIENT_CLOSED_REQUEST = 499
 JSON_MEDIA_TYPE = "application/json"
 PRIORITIES = {"visible": PRIORITY_VISIBLE, "prefetch": PRIORITY_PREFETCH}
+TEXT_PRIORITIES = {"visible": PRIORITY_TEXT, "prefetch": PRIORITY_PREFETCH}
+# Page texts remembered by the server (the extension keeps its own copy on disk).
+TEXT_MEMORY_SIZE = 20_000
 NOT_CACHED_CODE = "not-cached"
 NOT_CACHED_MESSAGE = "Estas imagens ainda não foram traduzidas com estas opções."
 INVALID_OPTIONS_MESSAGE = "As opções não seguem o contrato da API."
@@ -90,6 +96,7 @@ def create_api_router(
     )
     gates = StageGates(reader=PriorityGate(), translator=PriorityGate())
     jobs = SharedJobs[bytes]()
+    text_memory = MemoryResultCache[str](TEXT_MEMORY_SIZE)
 
     @router.get("/health")
     async def health() -> HealthResponse:
@@ -125,18 +132,48 @@ def create_api_router(
             )
 
         try:
-            body = await jobs.run(key, request, produce)
+            with translation_errors():
+                body = await jobs.run(key, request, produce)
         except AbandonedJobError:
             return Response(status_code=CLIENT_CLOSED_REQUEST)
-        except QueueFullError as error:
-            raise ApiError(
-                HTTPStatus.TOO_MANY_REQUESTS, QUEUE_FULL_CODE, QUEUE_FULL_MESSAGE
-            ) from error
-        except TranslatorError as error:
-            raise ApiError(
-                HTTPStatus.SERVICE_UNAVAILABLE, TRANSLATOR_UNAVAILABLE_CODE, str(error)
-            ) from error
         return json_response(body)
+
+    @router.post("/translate-text", response_model=TranslateTextResponse)
+    async def translate_text(request: Request, body: TranslateTextRequest) -> Response:
+        started = time.perf_counter()
+        version = pipeline.text_version
+        keys = [
+            text_cache_key(version, body.source_lang, body.target_lang, text) for text in body.texts
+        ]
+        known = {key: value for key in keys if (value := text_memory.get(key)) is not None}
+        # Each text once, in page order: the translator uses the neighbors as context.
+        missing = list(
+            dict.fromkeys(
+                text for text, key in zip(body.texts, keys, strict=True) if key not in known
+            )
+        )
+        if missing:
+            with translation_errors():
+                async with gates.translator.turn(TEXT_PRIORITIES[body.priority]):
+                    if await request.is_disconnected():
+                        return Response(status_code=CLIENT_CLOSED_REQUEST)
+                    fresh = await run_in_threadpool(
+                        pipeline.translate_texts, missing, body.source_lang, body.target_lang
+                    )
+            for text, translation in zip(missing, fresh, strict=True):
+                key = text_cache_key(version, body.source_lang, body.target_lang, text)
+                text_memory.put(key, translation)
+                known[key] = translation
+        total = elapsed_ms(started)
+        logger.info(
+            "%d texto(s) em %d ms (%d traduzido(s) agora)", len(body.texts), total, len(missing)
+        )
+        answer = TranslateTextResponse(
+            text_version=version,
+            translations=[known[key] for key in keys],
+            timings_ms={"total": total},
+        )
+        return json_response(answer.model_dump_json().encode("utf-8"))
 
     @router.post("/lookup", response_model=TranslateResponse)
     async def lookup(request: LookupRequest) -> Response:
@@ -147,6 +184,24 @@ def create_api_router(
         return json_response(cached)
 
     return router
+
+
+@contextmanager
+def translation_errors() -> Iterator[None]:
+    """Turns a full queue and an unavailable translator into the errors of the contract."""
+    try:
+        yield
+    except QueueFullError as error:
+        raise ApiError(HTTPStatus.TOO_MANY_REQUESTS, QUEUE_FULL_CODE, QUEUE_FULL_MESSAGE) from error
+    except TranslatorError as error:
+        raise ApiError(
+            HTTPStatus.SERVICE_UNAVAILABLE, TRANSLATOR_UNAVAILABLE_CODE, str(error)
+        ) from error
+
+
+def text_cache_key(version: str, source_language: str, target_language: str, text: str) -> str:
+    """Key of one page text: the same text keeps its translation wherever it appears."""
+    return json.dumps([version, source_language, target_language, text], ensure_ascii=False)
 
 
 def json_response(body: bytes) -> Response:

@@ -18,9 +18,12 @@ from kmoverlay_server.pipeline.text_blocks import (
 )
 from kmoverlay_server.pipeline.text_renderer import render_translations
 from kmoverlay_server.pipeline.translators import TranslationRequest, Translator, TranslatorError
+from kmoverlay_server.pipeline.web_text import translate_keeping_markers
 from kmoverlay_server.result_cache import MemoryResultCache
 
 PIPELINE_VERSION = "ocr-2"
+# Raised when the handling of page texts (the markers) changes.
+WEB_TEXT_VERSION = "web-1"
 WRONG_COUNT_MESSAGE = "O tradutor devolveu um número de traduções diferente do número de balões."
 # Balloons remembered for consistency; a chapter has a few hundred.
 SEGMENT_MEMORY_SIZE = 2000
@@ -59,6 +62,21 @@ class TranslationPipeline:
     def version(self) -> str:
         """Changes when the reader or the translator changes, so caches never mix them."""
         return f"{PIPELINE_VERSION}+{self._reader.name}+{self._translator.version}"
+
+    @property
+    def text_version(self) -> str:
+        return f"{WEB_TEXT_VERSION}+{self._translator.web_version}"
+
+    def translate_texts(
+        self, texts: Sequence[str], source_language: str, target_language: str
+    ) -> list[str]:
+        """Translates texts of a web page, keeping their formatting markers.
+
+        Raises:
+            TranslatorError: when the translator fails or loses texts.
+        """
+        request = TranslationRequest(source_language, target_language, kind="web")
+        return translate_keeping_markers(self._translator, texts, request)
 
     def read(self, images: Sequence[Image.Image], options: PipelineOptions) -> PageWork:
         """Finds the balloons; consecutive strip slices are joined so no balloon is cut."""

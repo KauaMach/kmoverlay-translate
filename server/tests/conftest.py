@@ -20,6 +20,13 @@ class CountingPipeline(DemoPipeline):
     def __init__(self) -> None:
         super().__init__(delay_ms=0)
         self.calls = 0
+        self.text_calls: list[list[str]] = []
+
+    def translate_texts(
+        self, texts: Sequence[str], source_language: str, target_language: str
+    ) -> list[str]:
+        self.text_calls.append(list(texts))
+        return super().translate_texts(texts, source_language, target_language)
 
     def read(
         self, images: Sequence[Image.Image], options: PipelineOptions

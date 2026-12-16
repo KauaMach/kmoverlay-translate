@@ -17,6 +17,7 @@ from kmoverlay_server.pipeline.page_pipeline import (
 )
 
 DEMO_PIPELINE_VERSION = "demo-1"
+DEMO_TEXT_VERSION = "demo-text-1"
 # Pillow's built-in font has no accented letters; the real renderer (Fase 1) uses a font that has.
 BANNER_TEXT = "KMOverlay · demo"
 ACCENT_COLOR = (194, 65, 12)
@@ -41,6 +42,7 @@ class DemoPipeline:
     # No model is loaded: the options page shows "modelos não carregados", which is the truth.
     models_loaded = False
     translator_name = "demo"
+    text_version = DEMO_TEXT_VERSION
 
     def __init__(self, delay_ms: int, sleep: Callable[[float], None] = time.sleep) -> None:
         self._delay_seconds = delay_ms / MILLISECONDS_PER_SECOND
@@ -63,6 +65,12 @@ class DemoPipeline:
     def render(self, work: tuple[Image.Image, ...], options: PipelineOptions) -> list[PageResult]:
         """Marks every image."""
         return [self._mark(image, options.render_image) for image in work]
+
+    def translate_texts(
+        self, texts: Sequence[str], source_language: str, target_language: str
+    ) -> list[str]:
+        """Writes the texts in capitals: a visible change that keeps the markers."""
+        return [text.upper() for text in texts]
 
     def warm_up(self) -> None:
         """Nothing to load."""

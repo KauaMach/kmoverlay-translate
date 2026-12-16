@@ -2,17 +2,34 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 LANGUAGE_NAMES = {
+    "auto": "the language each segment is written in",
     "en": "English",
     "ja": "Japanese",
     "ko": "Korean",
     "zh": "Chinese",
+    "zh-CN": "Simplified Chinese",
+    "zh-TW": "Traditional Chinese",
     "es": "Spanish",
     "ru": "Russian",
+    "pt": "Portuguese",
     "pt-BR": "Brazilian Portuguese",
+    "fr": "French",
+    "de": "German",
+    "it": "Italian",
+    "id": "Indonesian",
+    "vi": "Vietnamese",
+    "th": "Thai",
+    "tr": "Turkish",
+    "ar": "Arabic",
+    "pl": "Polish",
+    "uk": "Ukrainian",
 }
+
+TextKind = Literal["comic", "web"]
+"""Comic balloons (speech, read by the OCR) or texts of a web page (with formatting markers)."""
 
 
 class TranslatorError(RuntimeError):
@@ -26,6 +43,7 @@ class TranslationRequest:
     source_language: str
     target_language: str
     context: tuple[str, ...] = ()
+    kind: TextKind = "comic"
 
 
 class Translator(Protocol):
@@ -37,6 +55,9 @@ class Translator(Protocol):
     version: str
     """Part of the pipeline version: changes with the model and the prompt, so caches
     never serve translations made by an older setup."""
+
+    web_version: str
+    """The same for web page texts, which use another prompt."""
 
     def translate(self, segments: Sequence[str], request: TranslationRequest) -> list[str]:
         """One translation per segment, in the same order.

@@ -8,6 +8,10 @@ SourceLanguage = Literal["en", "ja", "ko", "zh", "es", "ru"]
 TargetLanguage = Literal["pt-BR", "en", "es"]
 SHA256_PATTERN = r"^[0-9a-f]{64}$"
 MAX_SERIES_ID_LENGTH = 200
+# A language code such as "fr" or "zh-TW", or "auto" when the texts may mix languages.
+TEXT_LANGUAGE_PATTERN = r"^(auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})*)$"
+MAX_TEXTS_PER_REQUEST = 64
+MAX_TEXT_LENGTH = 5000
 
 Sha256 = Annotated[str, StringConstraints(pattern=SHA256_PATTERN)]
 """Lowercase hexadecimal SHA-256 digest of the original image bytes."""
@@ -84,6 +88,33 @@ class LookupRequest(BaseModel):
 
     image_sha256s: list[Sha256] = Field(min_length=1)
     options: TranslateOptions
+
+
+PageText = Annotated[str, StringConstraints(min_length=1, max_length=MAX_TEXT_LENGTH)]
+
+
+class TranslateTextRequest(BaseModel):
+    """Body of `POST /v1/translate-text`: texts of a web page, in reading order.
+
+    Links and formatting inside a text are numbered markers (`<0>…</0>`, `<1/>`)
+    that come back in the translation.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    texts: list[PageText] = Field(min_length=1, max_length=MAX_TEXTS_PER_REQUEST)
+    source_lang: Annotated[str, StringConstraints(pattern=TEXT_LANGUAGE_PATTERN)]
+    target_lang: TargetLanguage
+    priority: Literal["visible", "prefetch"] = "visible"
+
+
+class TranslateTextResponse(BaseModel):
+    """Body of `POST /v1/translate-text`: one translation per text, in the same order."""
+
+    text_version: str
+    """A client cache entry with another version is stale."""
+    translations: list[str]
+    timings_ms: dict[str, int]
 
 
 class HealthResponse(BaseModel):

@@ -218,3 +218,14 @@ def test_the_version_changes_with_the_model_and_the_prompt() -> None:
 
     assert translator.name == f"ollama:{MODEL}"
     assert translator.version == f"ollama:{MODEL}:prompt-{PROMPT_VERSION}"
+
+
+def test_web_texts_use_their_own_prompt_and_examples() -> None:
+    request = TranslationRequest("auto", "pt-BR", kind="web")
+
+    messages = build_messages(["Click <0>here</0>"], request)
+
+    assert "web page" in messages[0]["content"]
+    assert "the language each segment is written in" in messages[0]["content"]
+    assert "<0>aqui</0>" in messages[2]["content"]
+    assert OllamaTranslator(model=MODEL).web_version == f"ollama:{MODEL}:web-prompt-1"

@@ -55,6 +55,7 @@ def test_every_endpoint_requires_the_token(client: TestClient) -> None:
     }
     assert client.get("/v1/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.post("/v1/lookup", json={}).status_code == 401
+    assert client.post("/v1/translate-text", json={}).status_code == 401
 
 
 def test_health_reports_the_pipeline(client: TestClient, auth_headers: dict[str, str]) -> None:
@@ -389,3 +390,73 @@ def test_an_unavailable_translator_is_a_503_with_the_reason(auth_headers: dict[s
         "code": "translator-unavailable",
         "message": "O Ollama não está rodando em http://127.0.0.1:11434.",
     }
+
+
+TEXT_REQUEST = {"source_lang": "auto", "target_lang": "pt-BR"}
+
+
+def test_page_texts_keep_their_markers_and_order(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    texts = ["Click <0>here</0> to continue.", "Chapter one<0/>The end"]
+
+    response = client.post(
+        "/v1/translate-text", headers=auth_headers, json={**TEXT_REQUEST, "texts": texts}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    # The demo pipeline writes the texts in capitals.
+    assert body["translations"] == ["CLICK <0>HERE</0> TO CONTINUE.", "CHAPTER ONE<0/>THE END"]
+    assert body["text_version"] == "demo-text-1"
+
+
+def test_page_texts_are_remembered_one_by_one(
+    client: TestClient, auth_headers: dict[str, str], pipeline: CountingPipeline
+) -> None:
+    def send(texts: list[str]) -> list[str]:
+        response = client.post(
+            "/v1/translate-text", headers=auth_headers, json={**TEXT_REQUEST, "texts": texts}
+        )
+        return response.json()["translations"]
+
+    send(["Hello", "World"])
+    answer = send(["World", "Again", "Again"])
+
+    assert answer == ["WORLD", "AGAIN", "AGAIN"]
+    # Only the new text went to the translator, once.
+    assert pipeline.text_calls == [["Hello", "World"], ["Again"]]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**TEXT_REQUEST, "texts": []},
+        {**TEXT_REQUEST, "texts": [""]},
+        {**TEXT_REQUEST, "texts": ["Hi"], "source_lang": "English"},
+        {**TEXT_REQUEST, "texts": ["Hi"], "target_lang": "xx"},
+    ],
+)
+def test_invalid_page_text_requests_are_rejected(
+    client: TestClient, auth_headers: dict[str, str], body: dict[str, Any]
+) -> None:
+    response = client.post("/v1/translate-text", headers=auth_headers, json=body)
+
+    assert response.status_code == 422
+
+
+class UnavailableTextPipeline(CountingPipeline):
+    def translate_texts(
+        self, texts: Sequence[str], source_language: str, target_language: str
+    ) -> list[str]:
+        raise TranslatorError("O Ollama não está rodando em http://127.0.0.1:11434.")
+
+
+def test_page_texts_report_an_unavailable_translator(auth_headers: dict[str, str]) -> None:
+    client = make_client(ServerSettings(token=TEST_TOKEN), UnavailableTextPipeline())
+
+    response = client.post(
+        "/v1/translate-text", headers=auth_headers, json={**TEXT_REQUEST, "texts": ["Hi"]}
+    )
+
+    assert (response.status_code, error_code(response)) == (503, "translator-unavailable")

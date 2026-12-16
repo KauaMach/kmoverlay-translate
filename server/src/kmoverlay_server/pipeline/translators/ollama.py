@@ -20,6 +20,8 @@ REQUEST_TIMEOUT_SECONDS = 180.0
 TEMPERATURE = 0.2
 # Raised whenever the prompt or the examples change (see docs/benchmark-fase-0.md).
 PROMPT_VERSION = 3
+# The same for the prompt of web page texts.
+WEB_PROMPT_VERSION = 1
 HTTP_NOT_FOUND = 404
 # Long pages are split: small models drift on long answers, and each call returns sooner.
 MAX_SEGMENTS_PER_CALL = 16
@@ -66,6 +68,44 @@ FEW_SHOT_EXAMPLES = {
     ],
 }
 
+WEB_SYSTEM_PROMPT = """You are a professional translator. Translate the texts of one web page
+from {source} to {target}.
+- Translate every segment, keeping their number and order; never merge or split segments.
+- The segments come from the same page, in reading order: use them as context for each other.
+- Keep the meaning, the tone and the register of the original, in natural {target};
+  never word for word.
+- Markers such as <0>, </0> and <1/> stand for links and formatting: keep each marker of a
+  segment exactly once, around the words that match the marked ones. Never translate, add or
+  drop markers.
+- Keep names, numbers, URLs, code and e-mail addresses as they are.{style}
+- The earlier messages are only examples: never repeat their text.
+- Answer only with JSON that maps each segment number to its translation:
+  {{"1": "...", "2": "..."}}."""
+
+WEB_TARGET_STYLE = {
+    "pt-BR": (
+        "\n- Use Brazilian Portuguese; never European Portuguese forms such as"
+        ' "estás" or "autocarro".'
+    ),
+}
+
+WEB_FEW_SHOT_EXAMPLES = {
+    "pt-BR": [
+        (
+            [
+                "Click <0>here</0> to continue.",
+                "Posted by <0>admin</0> on <1>May 5</1>",
+                "Chapter 12<0/>The <1>storm</1> begins",
+            ],
+            [
+                "Clique <0>aqui</0> para continuar.",
+                "Publicado por <0>admin</0> em <1>5 de maio</1>",
+                "Capítulo 12<0/>Começa a <1>tempestade</1>",
+            ],
+        ),
+    ],
+}
+
 logger = logging.getLogger(__name__)
 
 
@@ -85,6 +125,7 @@ class OllamaTranslator:
     ) -> None:
         self.name = f"ollama:{model}"
         self.version = f"{self.name}:prompt-{PROMPT_VERSION}"
+        self.web_version = f"{self.name}:web-prompt-{WEB_PROMPT_VERSION}"
         self._base_url = base_url
         self._model = model
         self._keep_alive = keep_alive
@@ -207,15 +248,17 @@ def parse_translations(body: Any, expected: int) -> list[str] | None:
 
 def build_messages(segments: Sequence[str], request: TranslationRequest) -> list[dict[str, str]]:
     """System prompt, worked examples for the target language, then the page to translate."""
-    system = SYSTEM_PROMPT.format(
+    web = request.kind == "web"
+    prompt = WEB_SYSTEM_PROMPT if web else SYSTEM_PROMPT
+    styles = WEB_TARGET_STYLE if web else TARGET_STYLE
+    examples = WEB_FEW_SHOT_EXAMPLES if web else FEW_SHOT_EXAMPLES
+    system = prompt.format(
         source=language_name(request.source_language),
         target=language_name(request.target_language),
-        style=TARGET_STYLE.get(request.target_language, ""),
+        style=styles.get(request.target_language, ""),
     )
     messages = [{"role": "system", "content": system}]
-    for example_segments, example_translations in FEW_SHOT_EXAMPLES.get(
-        request.target_language, []
-    ):
+    for example_segments, example_translations in examples.get(request.target_language, []):
         messages.append(
             {"role": "user", "content": _as_json({"segments": _numbered(example_segments)})}
         )

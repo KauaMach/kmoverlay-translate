@@ -10,8 +10,10 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Protocol
 
-PRIORITY_VISIBLE = 0
-PRIORITY_PREFETCH = 1
+# Page text first: it is short and the reader is looking at it.
+PRIORITY_TEXT = 0
+PRIORITY_VISIBLE = 1
+PRIORITY_PREFETCH = 2
 DEFAULT_MAX_WAITING = 16
 
 

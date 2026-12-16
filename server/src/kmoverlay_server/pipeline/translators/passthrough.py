@@ -12,6 +12,7 @@ class PassthroughTranslator:
 
     name = PASSTHROUGH_NAME
     version = PASSTHROUGH_NAME
+    web_version = PASSTHROUGH_NAME
 
     def translate(self, segments: Sequence[str], request: TranslationRequest) -> list[str]:
         return list(segments)
